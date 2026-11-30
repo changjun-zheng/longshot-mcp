@@ -3,3 +3,6 @@ artifacts/
 __pycache__/
 *.pyc
 .mimosa/
+
+# Local-only notes: the Gate 0 brief contains machine-specific paths.
+PROMPT.md
