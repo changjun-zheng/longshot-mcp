@@ -1,0 +1,88 @@
+"""Command line entry point: ``longshot capture`` / ``longshot serve``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture
+
+
+def _default_out_dir() -> Path:
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    return Path("artifacts") / "longshot" / stamp
+
+
+def cmd_capture(args: argparse.Namespace) -> int:
+    options = CaptureOptions(
+        file=Path(args.file).resolve(),
+        out_dir=Path(args.out).resolve() if args.out else _default_out_dir().resolve(),
+        from_line=args.from_line,
+        to_line=args.to_line,
+        profile_dir=Path(args.profile).resolve() if args.profile else DEFAULT_PROFILE,
+        port=args.port,
+        code_exe=args.code_exe,
+        extensions_dir=args.extensions_dir,
+        keep_window=args.keep_window,
+        settle=args.settle,
+        max_frames=args.max_frames,
+        overlap_css=args.overlap,
+    )
+    result = VSCodeCapture(options).run()
+    payload = {
+        "ok": result.error is None,
+        "proof": str(result.proof) if result.proof else None,
+        "out_dir": str(options.out_dir),
+        **result.as_dict(),
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0 if result.error is None else 1
+
+
+def cmd_serve(_: argparse.Namespace) -> int:
+    from .server import main as serve
+
+    serve()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="longshot", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    capture = sub.add_parser("capture", help="capture a long screenshot of a file in VS Code")
+    capture.add_argument("file", help="file to capture (opened in an isolated VS Code window)")
+    capture.add_argument("--from-line", type=int, default=1, help="first line to include")
+    capture.add_argument("--to-line", type=int, default=None, help="last line to include")
+    capture.add_argument("--out", help="output directory (default: artifacts/longshot/<timestamp>)")
+    capture.add_argument("--profile", help=f"VS Code profile dir (default: {DEFAULT_PROFILE})")
+    capture.add_argument("--port", type=int, default=None, help="devtools port (default: first free 9334+)")
+    capture.add_argument("--code-exe", default=None, help="path to Code.exe")
+    capture.add_argument(
+        "--extensions-dir",
+        default=None,
+        help="reuse an extensions directory instead of --disable-extensions "
+        "(e.g. %%USERPROFILE%%\\.vscode\\extensions)",
+    )
+    capture.add_argument("--keep-window", action="store_true", help="leave the window open")
+    capture.add_argument("--settle", type=float, default=0.4, help="seconds to wait before each frame")
+    capture.add_argument("--max-frames", type=int, default=200)
+    capture.add_argument("--overlap", type=int, default=80, help="CSS px of overlap between frames")
+    capture.set_defaults(func=cmd_capture)
+
+    serve = sub.add_parser("serve", help="run the MCP server on stdio")
+    serve.set_defaults(func=cmd_serve)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

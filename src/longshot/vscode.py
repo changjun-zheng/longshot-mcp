@@ -1,0 +1,624 @@
+"""VS Code (Electron) capture engine.
+
+Starts an isolated VS Code window with a devtools port, scrolls the Monaco
+editor by assigning ``scrollTop`` (no synthetic input), captures every
+viewport through CDP and stitches the frames into one image.
+
+Monaco specifics this module relies on:
+
+* its scrollable element reports a fake ~1.6e7 px height, so the real content
+  height comes from ``.overflow-guard``;
+* an assigned ``scrollTop`` is consumed as a delta and the DOM value is reset,
+  so the position cannot be read back and scrolling is downward-only;
+* the painted offset lives in ``.lines-content``'s inline ``top``.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import socket
+import string
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from .cdp import CDP, CDPError, capture_png, find_page_target
+from .stitch import stitch_rgb, to_gray
+
+DEFAULT_PROFILE = Path(tempfile.gettempdir()) / "longshot-mcp" / "profile"
+
+# Settings that make screenshots stable and repeatable in a throwaway profile.
+PROFILE_SETTINGS = {
+    # A smooth-scrolling editor paints behind its own scroll state, which tears
+    # the seams; this was the main source of misalignment in the spike.
+    "editor.smoothScrolling": False,
+    "editor.stickyScroll.enabled": False,
+    "editor.renderValidationDecorations": "off",
+    "editor.cursorBlinking": "solid",
+    "editor.occurrencesHighlight": "off",
+    "editor.selectionHighlight": False,
+    "editor.codeLens": False,
+    "workbench.startupEditor": "none",
+    "security.workspace.trust.enabled": False,
+    # Never let this profile start an update: a pending installer holds the
+    # vscode-updating mutex and refuses to launch new windows.
+    "update.mode": "none",
+    "extensions.autoCheckUpdates": False,
+    "extensions.autoUpdate": False,
+    "telemetry.telemetryLevel": "off",
+}
+
+HELPER_JS = r"""
+window.__longshot = (() => {
+  function roots() {
+    return Array.from(document.querySelectorAll('.monaco-editor')).filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 200 && r.height > 200;
+    });
+  }
+  function root() {
+    const list = roots();
+    if (!list.length) return null;
+    return list.reduce((best, el) => {
+      const a = el.getBoundingClientRect(), b = best.getBoundingClientRect();
+      return a.width * a.height > b.width * b.height ? el : best;
+    });
+  }
+  function scroller() {
+    const r = root();
+    if (!r) return null;
+    let node = r.querySelector('.view-lines');
+    while (node) {
+      if (node.scrollHeight > node.clientHeight + 20) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+  function remaining(r) {
+    const guard = r.querySelector('.overflow-guard');
+    return guard ? guard.scrollHeight : 0;
+  }
+  function clipOf(r) {
+    const rr = r.getBoundingClientRect();
+    let right = rr.right;
+    const mini = r.querySelector('.minimap');
+    if (mini) {
+      const mr = mini.getBoundingClientRect();
+      if (mr.width > 4) right = Math.min(right, mr.left);
+    }
+    return {x: rr.x, y: rr.y, width: right - rr.x, height: rr.height};
+  }
+  function renderOffset(r) {
+    const lc = r.querySelector('.lines-content');
+    if (!lc) return null;
+    const value = parseFloat(lc.style.top);
+    return Number.isFinite(value) ? -value : null;
+  }
+  function firstLineInfo(r, clip) {
+    const nums = Array.from(
+      r.querySelectorAll('.margin .line-numbers, .margin-view-overlays .line-numbers')
+    );
+    let first = null, second = null;
+    for (const el of nums) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top >= clip.y - 0.5 && rect.top < clip.y + clip.height) {
+        const num = parseInt(el.textContent, 10);
+        if (!Number.isFinite(num)) continue;
+        if (!first) first = {num: num, top: rect.top};
+        else { second = {num: num, top: rect.top}; break; }
+      }
+    }
+    if (!first) return null;
+    const lh = second && second.num > first.num
+        ? (second.top - first.top) / (second.num - first.num)
+        : null;
+    return {firstNumber: first.num, topOffset: first.top - clip.y, lineHeight: lh};
+  }
+  function probe() {
+    const r = root();
+    if (!r) return {ok: false, reason: 'no .monaco-editor'};
+    const s = scroller();
+    if (!s) return {ok: false, reason: 'no scroll container'};
+    const line = r.querySelector('.view-line');
+    const clip = clipOf(r);
+    return {
+      ok: true,
+      remaining: remaining(r),
+      clientHeight: s.clientHeight,
+      clip: clip,
+      renderOffset: renderOffset(r),
+      firstLineInfo: firstLineInfo(r, clip),
+      hasSticky: !!r.querySelector('.sticky-widget'),
+      lineHeight: line ? line.getBoundingClientRect().height : null,
+      firstLine: line && line.textContent ? line.textContent.slice(0, 40) : '',
+      dpr: window.devicePixelRatio,
+      visibility: document.visibilityState,
+      editorCount: roots().length
+    };
+  }
+  async function scrollStep(step) {
+    const r = root();
+    const s = scroller();
+    if (!r || !s) return {ok: false};
+    const before = remaining(r);
+    s.scrollTop = step;
+    let after = before;
+    for (let i = 0; i < 30; i++) {
+      await new Promise(res => setTimeout(res, 40));
+      after = remaining(r);
+      if (after !== before) break;
+    }
+    await new Promise(res => setTimeout(res, 120));
+    return {ok: true, remaining: remaining(r), applied: before - remaining(r)};
+  }
+  function hideOverlays() {
+    const selectors = [
+      '.monaco-editor .sticky-widget',
+      '.notifications-toasts',
+      '.notification-toast',
+      '.notification-list-item',
+      '.notifications-center'
+    ];
+    let hidden = 0;
+    selectors.forEach(selector => {
+      document.querySelectorAll(selector).forEach(el => {
+        el.style.display = 'none';
+        hidden += 1;
+      });
+    });
+    return hidden;
+  }
+  return {probe, scrollStep, hideOverlays};
+})();
+'ok'
+"""
+
+PROBE_FN = "function () { return this.probe(); }"
+SCROLL_FN = "async function (v) { return await this.scrollStep(v); }"
+HIDE_FN = "function () { return this.hideOverlays(); }"
+
+
+@dataclass
+class CaptureOptions:
+    file: Path
+    out_dir: Path
+    from_line: int = 1
+    to_line: int | None = None
+    profile_dir: Path = DEFAULT_PROFILE
+    port: int | None = None
+    code_exe: str | None = None
+    extensions_dir: str | None = None
+    keep_window: bool = False
+    settle: float = 0.4
+    max_frames: int = 200
+    overlap_css: int = 80
+    ready_timeout: float = 90.0
+
+
+@dataclass
+class CaptureResult:
+    proof: Path | None = None
+    frames: list[dict] = field(default_factory=list)
+    overlaps: list[dict] = field(default_factory=list)
+    geometry: dict = field(default_factory=dict)
+    verification: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    error: str | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            "proof": str(self.proof) if self.proof else None,
+            "frame_count": len(self.frames),
+            "frames": self.frames,
+            "overlaps": self.overlaps,
+            "geometry": self.geometry,
+            "verification": self.verification,
+            "notes": self.notes,
+            "error": self.error,
+        }
+
+
+def find_code_exe(explicit: str | None = None) -> str:
+    local_appdata = os.environ.get("LOCALAPPDATA", "")
+    program_files = os.environ.get("PROGRAMFILES", "")
+    candidates = [
+        explicit,
+        os.environ.get("LONGSHOT_CODE_EXE"),
+        str(Path(local_appdata) / "Programs/Microsoft VS Code/Code.exe"),
+        str(Path(program_files) / "Microsoft VS Code/Code.exe"),
+    ]
+    # VS Code may live on a non-system drive (e.g. D:\Users\<name>\AppData\...).
+    user = os.environ.get("USERNAME", "")
+    for drive in string.ascii_uppercase:
+        if user and Path(f"{drive}:/").exists():
+            candidates.append(
+                f"{drive}:/Users/{user}/AppData/Local/Programs/Microsoft VS Code/Code.exe"
+            )
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    raise FileNotFoundError(
+        "VS Code executable not found; pass --code-exe or set LONGSHOT_CODE_EXE"
+    )
+
+
+def pick_free_port(preferred: int | None = None, span: range = range(9334, 9360)) -> int:
+    def free(port: int) -> bool:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            return sock.connect_ex(("127.0.0.1", port)) != 0
+
+    if preferred:
+        if not free(preferred):
+            raise RuntimeError(f"port {preferred} is already in use")
+        return preferred
+    for port in span:
+        if free(port):
+            return port
+    raise RuntimeError("no free port in range for the devtools endpoint")
+
+
+def write_profile_settings(profile_dir: Path) -> Path:
+    user_dir = profile_dir / "User"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = user_dir / "settings.json"
+    current: dict = {}
+    if settings_path.exists():
+        try:
+            current = json.loads(settings_path.read_text(encoding="utf-8") or "{}")
+        except json.JSONDecodeError:
+            current = {}
+    current.update(PROFILE_SETTINGS)
+    settings_path.write_text(json.dumps(current, indent=4) + "\n", encoding="utf-8")
+    return settings_path
+
+
+def _tree_pids(profile_dir: Path) -> list[int]:
+    """PIDs of our own VS Code instance (matched by --user-data-dir)."""
+    try:
+        import psutil
+    except ImportError:  # pragma: no cover - psutil is a declared dependency
+        return []
+    marker = str(profile_dir).lower()
+    pids = []
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            if (proc.info["name"] or "").lower() != "code.exe":
+                continue
+            cmdline = " ".join(proc.info["cmdline"] or []).lower()
+            if marker in cmdline:
+                pids.append(proc.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return pids
+
+
+def close_instance(profile_dir: Path, proc: subprocess.Popen | None = None) -> None:
+    try:
+        import psutil
+    except ImportError:  # pragma: no cover
+        if proc:
+            proc.kill()
+        return
+    pids = _tree_pids(profile_dir)
+    for pid in pids:
+        try:
+            psutil.Process(pid).terminate()
+        except psutil.Error:
+            continue
+    deadline = time.time() + 10
+    while time.time() < deadline and _tree_pids(profile_dir):
+        time.sleep(0.3)
+    for pid in _tree_pids(profile_dir):
+        try:
+            psutil.Process(pid).kill()
+        except psutil.Error:
+            continue
+
+
+def _format_clip(clip: dict) -> dict:
+    return {key: round(float(clip[key]), 2) for key in ("x", "y", "width", "height")}
+
+
+def restitch_directory(directory: Path) -> dict:
+    """Rebuild proof.png in colour from the frames recorded in run.json."""
+    record = json.loads((directory / "run.json").read_text(encoding="utf-8"))
+    frames = [
+        np.asarray(Image.open(frame["path"]).convert("RGB")) for frame in record["frames"]
+    ]
+    geometry = record.get("geometry", {})
+    base = float(geometry.get("base_position_css") or 0.0)
+    positions = [float(frame["position_css"]) + base for frame in record["frames"]]
+    client_h = float(record["frames"][0]["client_height"])
+    line_height = float(geometry.get("line_height_css") or 19.0)
+
+    canvas, overlaps, proof_geometry = stitch_rgb(frames, positions, client_h, line_height, base)
+    proof = directory / "proof.png"
+    Image.fromarray(canvas.astype("uint8")).save(proof)
+    record["overlaps"] = overlaps
+    record["geometry"] = {**geometry, **proof_geometry}
+    (directory / "run.json").write_text(
+        json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return {
+        "ok": True,
+        "proof": str(proof),
+        "size": [int(canvas.shape[1]), int(canvas.shape[0])],
+        "geometry": proof_geometry,
+        "overlaps": overlaps,
+    }
+
+
+class VSCodeCapture:
+    def __init__(self, options: CaptureOptions) -> None:
+        self.options = options
+        self.result = CaptureResult()
+        self._proc: subprocess.Popen | None = None
+        self._cdp: CDP | None = None
+
+    # -- session ---------------------------------------------------------
+    def _launch(self, port: int) -> None:
+        opts = self.options
+        args = [
+            find_code_exe(opts.code_exe),
+            f"--user-data-dir={opts.profile_dir}",
+            f"--remote-debugging-port={port}",
+            "--new-window",
+            "--disable-workspace-trust",
+            "--skip-welcome",
+        ]
+        if opts.extensions_dir:
+            args.append(f"--extensions-dir={opts.extensions_dir}")
+        else:
+            args.append("--disable-extensions")
+        args += ["--goto", f"{opts.file}:{opts.from_line}:1"]
+        self.result.notes.append("launch: " + " ".join(args[1:]))
+        self._proc = subprocess.Popen(  # noqa: S603 - fixed executable, list args
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+
+    def _wait_ready(self, port: int) -> dict:
+        deadline = time.time() + self.options.ready_timeout
+        last: dict = {"ok": False, "reason": "not connected"}
+        while time.time() < deadline:
+            time.sleep(0.6)
+            try:
+                target = find_page_target(port)
+            except CDPError as exc:
+                last = {"ok": False, "reason": str(exc)[:160]}
+                continue
+            if self._cdp is None:
+                self._cdp = CDP(target["webSocketDebuggerUrl"])
+                self._cdp.send("Page.enable")
+                self._cdp.send("Runtime.enable")
+            try:
+                self._cdp.bind_helper(HELPER_JS)
+                last = self._cdp.call(PROBE_FN)
+            except CDPError as exc:
+                last = {"ok": False, "reason": str(exc)[:160]}
+                continue
+            if last.get("ok") and last.get("firstLineInfo"):
+                return last
+        raise TimeoutError(f"editor did not become ready: {last}")
+
+    # -- capture ---------------------------------------------------------
+    def _position(self, state: dict, fallback_lh: float) -> float | None:
+        rendered = state.get("renderOffset")
+        if isinstance(rendered, (int, float)):
+            return float(rendered)
+        info = state.get("firstLineInfo") or {}
+        number = info.get("firstNumber")
+        if not number:
+            return None
+        line_height = info.get("lineHeight") or fallback_lh
+        return (number - 1) * line_height - float(info.get("topOffset") or 0.0)
+
+    def _stable_capture(self, clip: dict, settle: float, attempts: int = 4) -> tuple[bytes, list[float]]:
+        """Capture until two consecutive screenshots agree (no mid-scroll frame)."""
+        assert self._cdp is not None
+        time.sleep(settle)
+        png = capture_png(self._cdp, clip)
+        diffs: list[float] = []
+        previous = to_gray(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
+        for _ in range(attempts):
+            time.sleep(0.25)
+            nxt = capture_png(self._cdp, clip)
+            current = to_gray(np.asarray(Image.open(io.BytesIO(nxt)).convert("RGB")))
+            diff = float(np.abs(previous - current).mean())
+            diffs.append(round(diff, 3))
+            png, previous = nxt, current
+            if diff < 0.05:
+                break
+        return png, diffs
+
+    def run(self) -> CaptureResult:
+        opts = self.options
+        opts.out_dir.mkdir(parents=True, exist_ok=True)
+        opts.profile_dir.mkdir(parents=True, exist_ok=True)
+        write_profile_settings(opts.profile_dir)
+        if not opts.file.is_file():
+            raise FileNotFoundError(f"sample file not found: {opts.file}")
+
+        port = pick_free_port(opts.port)
+        self.result.geometry["port"] = port
+        self.result.notes.append(f"profile: {opts.profile_dir}")
+        self._launch(port)
+        try:
+            probe = self._wait_ready(port)
+            assert self._cdp is not None
+            self.result.notes.append(f"fixed overlays hidden: {self._cdp.call(HIDE_FN)}")
+            probe = self._cdp.call(PROBE_FN)
+
+            client_h = float(probe["clientHeight"])
+            line_h = float(probe.get("lineHeight") or 19.0)
+            content_h = float(probe["remaining"])
+            start_pos = self._position(probe, line_h) or 0.0
+            target_start = (opts.from_line - 1) * line_h
+            text_end = content_h - client_h + line_h
+            target_end = (opts.to_line * line_h) if opts.to_line else text_end
+
+            if start_pos > target_start + line_h:
+                raise RuntimeError(
+                    f"editor opened at {start_pos:.0f} px (line "
+                    f"{start_pos / line_h + 1:.0f}), beyond the requested start line "
+                    f"{opts.from_line}; Monaco cannot scroll upwards"
+                )
+            if start_pos < target_start - line_h:
+                self._cdp.call(SCROLL_FN, float(target_start - start_pos))
+                self.result.notes.append(f"scrolled down to requested start line {opts.from_line}")
+
+            step_css = max(40.0, client_h - opts.overlap_css)
+            self.result.geometry.update(
+                {
+                    "client_height_css": client_h,
+                    "line_height_css": line_h,
+                    "content_height_css": content_h,
+                    "text_end_css": round(text_end, 2),
+                    "step_css": round(step_css, 2),
+                    "dpr": probe.get("dpr"),
+                    "visibility": probe.get("visibility"),
+                }
+            )
+
+            rgb_frames: list[np.ndarray] = []
+            positions: list[float] = []
+            base: float | None = None
+            remaining = content_h
+
+            while len(rgb_frames) < opts.max_frames:
+                before = self._cdp.call(PROBE_FN)
+                # Notifications can pop up mid-run (e.g. "extensions disabled"),
+                # so re-hide fixed overlays before every frame.
+                self._cdp.call(HIDE_FN)
+                png, settle_diffs = self._stable_capture(before["clip"], opts.settle)
+                state = self._cdp.call(PROBE_FN)
+                pos = self._position(state, line_h)
+                if pos is None:
+                    raise RuntimeError(f"frame {len(rgb_frames)}: cannot read content position")
+                if base is None:
+                    base = pos
+
+                rgb = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+                rgb_frames.append(rgb)
+                positions.append(pos)
+                frame_path = opts.out_dir / f"frame_{len(rgb_frames) - 1:02d}.png"
+                frame_path.write_bytes(png)
+                info = state.get("firstLineInfo") or {}
+                self.result.frames.append(
+                    {
+                        "path": str(frame_path),
+                        "position_css": round(pos - base, 2),
+                        "first_line": state.get("firstLine"),
+                        "first_number": info.get("firstNumber"),
+                        "remaining_css": state.get("remaining"),
+                        "clip": _format_clip(state["clip"]),
+                        "image": [int(rgb.shape[1]), int(rgb.shape[0])],
+                        "mean_luma": round(float(rgb.mean()), 2),
+                        "settle_diffs": settle_diffs,
+                    }
+                )
+
+                if remaining <= client_h + 1:
+                    self.result.notes.append(f"bottom reached at frame {len(rgb_frames) - 1}")
+                    break
+                if positions[-1] + client_h >= min(target_end, text_end) - 1:
+                    self.result.notes.append(f"requested range covered at frame {len(rgb_frames) - 1}")
+                    break
+
+                delta = min(step_css, (min(target_end, text_end) - client_h) - positions[-1])
+                if delta <= 2:
+                    break
+                moved = self._cdp.call(SCROLL_FN, float(delta))
+                if not moved or not moved.get("ok"):
+                    self.result.notes.append(f"scroll failed: {moved}")
+                    break
+                remaining = float(moved["remaining"])
+
+            if not rgb_frames:
+                raise RuntimeError("no frames captured")
+
+            scale = rgb_frames[0].shape[0] / client_h
+            if len(rgb_frames) == 1:
+                # A range shorter than one viewport needs a crop, not a stitch.
+                frame = rgb_frames[0]
+                offset = base or 0.0
+                top_dev = max(0, int(round((target_start - offset) * scale)))
+                bottom_dev = min(
+                    frame.shape[0],
+                    int(round((min(target_end, text_end) - offset) * scale)),
+                )
+                if bottom_dev - top_dev < 10:
+                    raise RuntimeError(
+                        "requested range is empty or lies outside the visible area"
+                    )
+                canvas = frame[top_dev:bottom_dev]
+                overlaps = []
+                geometry = {
+                    "image_scale": round(scale, 3),
+                    "expected_proof_height_dev_px": bottom_dev - top_dev,
+                    "proof_height_px": int(canvas.shape[0]),
+                    "height_deviation_pct": 0.0,
+                }
+                self.result.notes.append("single frame cropped (range fits in one viewport)")
+            else:
+                canvas, overlaps, geometry = stitch_rgb(
+                    rgb_frames, positions, client_h, line_h, base or 0.0
+                )
+            self.result.overlaps = overlaps
+            self.result.geometry.update(geometry)
+            proof = opts.out_dir / "proof.png"
+            Image.fromarray(canvas.astype("uint8")).save(proof)
+            self.result.proof = proof
+
+            first_line = self.result.frames[0]["first_number"]
+            last_px = positions[-1] + client_h
+            last_in_image = int(min(target_end, text_end) // line_h)
+            self.result.verification = {
+                "first_line": first_line,
+                "last_line_in_image": last_in_image,
+                "last_line_visible": int(last_px // line_h),
+                "requested_from_line": opts.from_line,
+                "requested_to_line": opts.to_line,
+                "size_px": [int(canvas.shape[1]), int(canvas.shape[0])],
+                "height_deviation_pct": geometry["height_deviation_pct"],
+                "all_frames_visible_content": all(f["mean_luma"] > 2 for f in self.result.frames),
+                "seams_pixel_agreed": all(o["pixel_agrees"] for o in overlaps),
+            }
+            if opts.to_line and last_in_image < opts.to_line:
+                self.result.notes.append(
+                    f"warning: coverage stopped at line "
+                    f"{last_in_image} < requested {opts.to_line}"
+                )
+            run_json = opts.out_dir / "run.json"
+            payload = {
+                "options": {
+                    "file": str(opts.file),
+                    "from_line": opts.from_line,
+                    "to_line": opts.to_line,
+                    "port": port,
+                    "profile_dir": str(opts.profile_dir),
+                    "extensions_dir": opts.extensions_dir,
+                },
+                **self.result.as_dict(),
+            }
+            run_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            self.result.notes.append(f"proof: {proof} {canvas.shape[1]}x{canvas.shape[0]}")
+        except Exception as exc:  # noqa: BLE001 - report, do not crash the caller
+            self.result.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if self._cdp:
+                self._cdp.close()
+            if not opts.keep_window:
+                close_instance(opts.profile_dir, self._proc)
+                self.result.notes.append("test window closed")
+        return self.result
