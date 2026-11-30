@@ -34,6 +34,7 @@ from PIL import Image
 
 from .cdp import CDP, CDPError, capture_png, find_page_target
 from .stitch import stitch_rgb, to_gray
+from .verify import check_content, read_lines
 
 DEFAULT_PROFILE = Path(tempfile.gettempdir()) / "longshot-mcp" / "profile"
 
@@ -107,25 +108,42 @@ window.__longshot = (() => {
     const value = parseFloat(lc.style.top);
     return Number.isFinite(value) ? -value : null;
   }
-  function firstLineInfo(r, clip) {
-    const nums = Array.from(
-      r.querySelectorAll('.margin .line-numbers, .margin-view-overlays .line-numbers')
-    );
-    let first = null, second = null;
-    for (const el of nums) {
-      const rect = el.getBoundingClientRect();
-      if (rect.top >= clip.y - 0.5 && rect.top < clip.y + clip.height) {
-        const num = parseInt(el.textContent, 10);
-        if (!Number.isFinite(num)) continue;
-        if (!first) first = {num: num, top: rect.top};
-        else { second = {num: num, top: rect.top}; break; }
+  // VS Code paints the gutter on a canvas, so line numbers are derived from
+  // each rendered line's inline offset instead of reading the margin.
+  function firstLineInfo(r, clip, lineHeight) {
+    const lines = Array.from(r.querySelectorAll('.view-lines .view-line'));
+    if (!lines.length) return null;
+    let lh = lineHeight;
+    if (!lh && lines.length > 1) {
+      const first = parseFloat(lines[0].style.top);
+      const second = parseFloat(lines[1].style.top);
+      if (Number.isFinite(first) && Number.isFinite(second) && second > first) {
+        lh = second - first;
       }
     }
-    if (!first) return null;
-    const lh = second && second.num > first.num
-        ? (second.top - first.top) / (second.num - first.num)
-        : null;
-    return {firstNumber: first.num, topOffset: first.top - clip.y, lineHeight: lh};
+    const top = parseFloat(lines[0].style.top);
+    if (!lh || !Number.isFinite(top)) return null;
+    return {
+      firstNumber: Math.round(top / lh) + 1,
+      topOffset: lines[0].getBoundingClientRect().top - clip.y,
+      lineHeight: lh
+    };
+  }
+  // The last rendered line still inside the viewport, derived from its inline
+  // offset so it works with the line-number gutter hidden.
+  function lastVisibleLine(r, clip, lineHeight) {
+    const lines = Array.from(r.querySelectorAll('.view-lines .view-line'));
+    let best = null;
+    for (const el of lines) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < clip.y + clip.height - 1) best = el;
+    }
+    if (!best || !lineHeight) return null;
+    const top = parseFloat(best.style.top);
+    return {
+      number: Number.isFinite(top) ? Math.round(top / lineHeight) + 1 : null,
+      text: best.textContent ? best.textContent.slice(0, 400) : ''
+    };
   }
   function probe() {
     const r = root();
@@ -140,10 +158,11 @@ window.__longshot = (() => {
       clientHeight: s.clientHeight,
       clip: clip,
       renderOffset: renderOffset(r),
-      firstLineInfo: firstLineInfo(r, clip),
+      firstLineInfo: firstLineInfo(r, clip, line ? line.getBoundingClientRect().height : null),
+      lastLine: lastVisibleLine(r, clip, line ? line.getBoundingClientRect().height : null),
       hasSticky: !!r.querySelector('.sticky-widget'),
       lineHeight: line ? line.getBoundingClientRect().height : null,
-      firstLine: line && line.textContent ? line.textContent.slice(0, 40) : '',
+      firstLine: line && line.textContent ? line.textContent.slice(0, 400) : '',
       dpr: window.devicePixelRatio,
       visibility: document.visibilityState,
       editorCount: roots().length
@@ -600,6 +619,7 @@ class VSCodeCapture:
         frame_path = opts.out_dir / f"frame_{index:02d}.png"
         frame_path.write_bytes(png)
         info = state.get("firstLineInfo") or {}
+        last = state.get("lastLine") or {}
         self.result.frames.append(
             {
                 "path": str(frame_path),
@@ -607,6 +627,8 @@ class VSCodeCapture:
                 "position_css": round(pos - base, 2),
                 "first_line": state.get("firstLine"),
                 "first_number": info.get("firstNumber"),
+                "last_number": last.get("number"),
+                "last_line": last.get("text", ""),
                 "remaining_css": state.get("remaining"),
                 "clip": _format_clip(state["clip"]),
                 "image": [int(rgb.shape[1]), int(rgb.shape[0])],
@@ -894,6 +916,12 @@ class VSCodeCapture:
                     )
 
             problems: list[str] = []
+            content = check_content(self.result.frames, read_lines(opts.file), line_h)
+            self.result.verification["content"] = content.as_dict()
+            if content.line_numbers_continuous is False:
+                problems.append("line numbers are not continuous across frames")
+            if content.text_matches is False:
+                problems.append("captured text does not match the file on disk")
             if opts.to_line and last_line_in_image < opts.to_line:
                 problems.append(
                     f"coverage stopped at line {last_line_in_image} < requested {opts.to_line}"

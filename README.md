@@ -153,6 +153,23 @@ artifacts/longshot/<timestamp>/
 clip rectangle and a stabilisation delta; for every seam, the geometric overlap,
 the pixel-verified overlap and whether the two agreed.
 
+### Verification
+
+Every run reports what it checked in `run.json` under `verification`:
+
+| Field | Meaning |
+|---|---|
+| `regions[]` | per range: first/last line, frames, size, height deviation (0.5% or more is a problem) |
+| `all_frames_visible_content` | no blank/black frame |
+| `seams_verified` | every seam aligns within anti-aliasing noise (≈0.05 dark, ≈0.5 light themes) |
+| `content.line_numbers_continuous` | each frame's line number agrees with its scroll position (catches a skipped or duplicated viewport) |
+| `content.text_matches` | the first visible line of every frame, and the last visible line of the final frame, equal the lines in the file on disk |
+| `problems[]` | everything that failed; `--strict` turns a non-empty list into a failing exit code while still writing `proof.png` and `run.json` |
+
+The text comparison ignores leading/trailing whitespace, because the editor draws
+indentation as non-breaking spaces; it compares the first 300 characters, which
+is enough to catch a wrong or shifted line.
+
 ## How it works
 
 1. Launch VS Code with `--user-data-dir=<throwaway> --remote-debugging-port=<free>`

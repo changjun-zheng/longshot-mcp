@@ -19,6 +19,15 @@ All notable changes to this project are documented here. The format follows
 - Progress notifications (one per captured frame, plus launch/ready/region/
   writing stages) and cooperative cancellation: cancelling a request stops the
   capture between frames and closes the window.
+- Content-level verification: line-number continuity across frames and a text
+  comparison of each frame's first visible line (and the final frame's last
+  visible line) against the file on disk, folded into `--strict`.
+
+### Fixed
+
+- Line numbers were read from the gutter, which VS Code 1.148 paints on a
+  canvas, so frame bookkeeping silently lost them. They are now derived from the
+  rendered line offsets and also work with `--no-line-numbers`.
 
 ## [0.1.0] - 2026-11-30
 
