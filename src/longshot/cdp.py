@@ -14,6 +14,7 @@ import ipaddress
 import json
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from typing import Any
 
 from websocket import create_connection
@@ -105,10 +106,8 @@ class CDP:
         return result.get("result", {}).get("value")
 
     def close(self) -> None:
-        try:
+        with suppress(Exception):
             self._ws.close()
-        except Exception:  # noqa: BLE001 - best effort
-            pass
 
 
 def list_targets(port: int, timeout: float = 5.0) -> list[dict]:
