@@ -7,7 +7,6 @@ to open.
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
@@ -40,6 +39,11 @@ def capture_code_image(
     output_dir: str | None = None,
     keep_window: bool = False,
     extensions_dir: str | None = None,
+    theme: str | None = None,
+    font_size: int | None = None,
+    show_line_numbers: bool = True,
+    show_minimap: bool = True,
+    strict: bool = False,
 ) -> dict:
     """Capture a long screenshot of a code file in an isolated VS Code window.
 
@@ -61,6 +65,12 @@ def capture_code_image(
             extensions; language servers may draw diagnostics unless
             "editor.renderValidationDecorations" is off (the default profile
             already sets that).
+        theme: colour theme for the capture window, e.g. "Default Light+".
+        font_size: editor font size in the capture window.
+        show_line_numbers: include the line-number gutter.
+        show_minimap: keep the minimap visible in the window (it is cropped out
+            of the image either way).
+        strict: fail the run when coverage, seams or heights do not verify.
 
     Returns:
         A summary with the proof path, per-region and per-frame metadata, stitch
@@ -89,6 +99,11 @@ def capture_code_image(
         profile_dir=DEFAULT_PROFILE,
         extensions_dir=extensions_dir,
         keep_window=bool(keep_window),
+        theme=theme,
+        font_size=int(font_size) if font_size else None,
+        line_numbers=bool(show_line_numbers),
+        minimap=bool(show_minimap),
+        strict=bool(strict),
     )
     return _capture(options)
 

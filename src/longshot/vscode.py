@@ -16,6 +16,7 @@ Monaco specifics this module relies on:
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 import socket
@@ -201,6 +202,36 @@ class CaptureOptions:
     max_frames: int = 200
     overlap_css: int = 80
     ready_timeout: float = 90.0
+    # Presentation options; they only affect the throwaway profile.
+    theme: str | None = None
+    font_size: int | None = None
+    line_numbers: bool = True
+    minimap: bool = True
+    window_size: tuple[int, int] | None = None
+    strict: bool = False
+
+
+def settings_overrides(options: CaptureOptions) -> dict:
+    """Translate presentation options into VS Code settings for this run."""
+    overrides: dict = {}
+    if options.theme:
+        overrides["workbench.colorTheme"] = options.theme
+    if options.font_size:
+        overrides["editor.fontSize"] = int(options.font_size)
+    if not options.line_numbers:
+        overrides["editor.lineNumbers"] = "off"
+    if not options.minimap:
+        overrides["editor.minimap.enabled"] = False
+    if options.window_size:
+        width, height = options.window_size
+        overrides.update(
+            {
+                "window.newWindowDimensions": "offset",
+                "window.newWindowWidth": int(width),
+                "window.newWindowHeight": int(height),
+            }
+        )
+    return overrides
 
 
 def parse_regions(spec: str) -> list[tuple[int, int | None]]:
@@ -227,7 +258,7 @@ def parse_regions(spec: str) -> list[tuple[int, int | None]]:
         regions.append((start, end))
     if not regions:
         raise ValueError("empty region specification")
-    for previous, current in zip(regions, regions[1:]):
+    for previous, current in itertools.pairwise(regions):
         previous_end = previous[1] if previous[1] is not None else 2**31
         if current[0] <= previous_end:
             raise ValueError("regions must be ascending and non-overlapping")
@@ -297,7 +328,8 @@ def pick_free_port(preferred: int | None = None, span: range = range(9334, 9360)
     raise RuntimeError("no free port in range for the devtools endpoint")
 
 
-def write_profile_settings(profile_dir: Path) -> Path:
+def write_profile_settings(profile_dir: Path, overrides: dict | None = None) -> Path:
+    """Merge the capture settings (and any per-run overrides) into the profile."""
     user_dir = profile_dir / "User"
     user_dir.mkdir(parents=True, exist_ok=True)
     settings_path = user_dir / "settings.json"
@@ -308,6 +340,8 @@ def write_profile_settings(profile_dir: Path) -> Path:
         except json.JSONDecodeError:
             current = {}
     current.update(PROFILE_SETTINGS)
+    if overrides:
+        current.update({key: value for key, value in overrides.items() if value is not None})
     settings_path.write_text(json.dumps(current, indent=4) + "\n", encoding="utf-8")
     return settings_path
 
@@ -439,7 +473,9 @@ class VSCodeCapture:
             except CDPError as exc:
                 last = {"ok": False, "reason": str(exc)[:160]}
                 continue
-            if last.get("ok") and last.get("firstLineInfo"):
+            if last.get("ok") and (
+                last.get("firstLineInfo") or last.get("renderOffset") is not None
+            ):
                 return last
         raise TimeoutError(f"editor did not become ready: {last}")
 
@@ -455,7 +491,9 @@ class VSCodeCapture:
         line_height = info.get("lineHeight") or fallback_lh
         return (number - 1) * line_height - float(info.get("topOffset") or 0.0)
 
-    def _stable_capture(self, clip: dict, settle: float, attempts: int = 4) -> tuple[bytes, list[float]]:
+    def _stable_capture(
+        self, clip: dict, settle: float, attempts: int = 4
+    ) -> tuple[bytes, list[float]]:
         """Capture until two consecutive screenshots agree (no mid-scroll frame)."""
         assert self._cdp is not None
         time.sleep(settle)
@@ -545,9 +583,30 @@ class VSCodeCapture:
             pos = self._position(state, line_h)
             if pos is None:
                 raise RuntimeError(f"frame {len(self.result.frames)}: cannot read position")
+
+            pre_pos = self._position(before, line_h)
+            if pre_pos is not None and abs(pre_pos - pos) > 1:
+                # The editor kept moving while we were shooting; take one more.
+                self.result.notes.append(
+                    f"frame {len(self.result.frames)}: position drifted "
+                    f"({pre_pos:.0f} -> {pos:.0f} px), recapturing"
+                )
+                self._cdp.call(HIDE_FN)
+                png, settle_diffs = self._stable_capture(state["clip"], opts.settle)
+                state = self._cdp.call(PROBE_FN)
+                again = self._position(state, line_h)
+                if again is not None:
+                    pos = again
+
             if base is None:
                 base = pos
             rgb = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+            if frames and pos <= positions[-1] + 0.5:
+                # Same viewport twice would silently duplicate content.
+                raise RuntimeError(
+                    f"region {region}: the editor did not scroll past {pos:.0f} px; "
+                    "refusing to duplicate a viewport"
+                )
             frames.append(rgb)
             positions.append(pos)
             self._record_frame(png, rgb, state, pos, base, settle_diffs, region)
@@ -639,7 +698,12 @@ class VSCodeCapture:
         opts = self.options
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         opts.profile_dir.mkdir(parents=True, exist_ok=True)
-        write_profile_settings(opts.profile_dir)
+        overrides = settings_overrides(opts)
+        write_profile_settings(opts.profile_dir, overrides)
+        if overrides:
+            self.result.notes.append(
+                "profile overrides: " + ", ".join(f"{k}={v}" for k, v in overrides.items())
+            )
         if not opts.file.is_file():
             raise FileNotFoundError(f"file not found: {opts.file}")
 
@@ -708,6 +772,9 @@ class VSCodeCapture:
             self.result.geometry["proof_height_px"] = int(canvas.shape[0])
 
             first_line = self.result.frames[0]["first_number"]
+            if first_line is None:
+                # Line numbers can be hidden; fall back to the requested start.
+                first_line = opts.from_line
             self.result.verification = {
                 "regions": region_meta,
                 "first_line": first_line,
@@ -729,6 +796,25 @@ class VSCodeCapture:
                         f"warning: region {meta['region']} deviates "
                         f"{meta['height_deviation_pct']}% from the expected height"
                     )
+
+            problems: list[str] = []
+            if opts.to_line and last_line_in_image < opts.to_line:
+                problems.append(
+                    f"coverage stopped at line {last_line_in_image} < requested {opts.to_line}"
+                )
+            if not self.result.verification["all_frames_visible_content"]:
+                problems.append("at least one frame looks blank (possible black capture)")
+            if not self.result.verification["seams_verified"]:
+                problems.append("at least one seam could not be pixel-verified")
+            for meta in region_meta:
+                if abs(meta["height_deviation_pct"]) > 0.5:
+                    problems.append(
+                        f"region {meta['region']} height deviates {meta['height_deviation_pct']}%"
+                    )
+            self.result.verification["problems"] = problems
+            if opts.strict and problems:
+                # Keep the proof and the run record, but report the run as failed.
+                self.result.error = "strict verification failed: " + "; ".join(problems)
 
             payload = {
                 "options": {

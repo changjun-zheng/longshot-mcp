@@ -17,6 +17,14 @@ def _default_out_dir() -> Path:
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
+    window_size = None
+    if args.window_size and args.window_size.lower() != "none":
+        try:
+            width, height = (int(v) for v in args.window_size.lower().split("x"))
+        except ValueError:
+            print(f"invalid --window-size {args.window_size!r}; expected WxH", file=sys.stderr)
+            return 2
+        window_size = (width, height)
     options = CaptureOptions(
         file=Path(args.file).resolve(),
         out_dir=Path(args.out).resolve() if args.out else _default_out_dir().resolve(),
@@ -31,6 +39,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
         settle=args.settle,
         max_frames=args.max_frames,
         overlap_css=args.overlap,
+        theme=args.theme,
+        font_size=args.font_size,
+        line_numbers=args.line_numbers,
+        minimap=args.minimap,
+        window_size=window_size,
+        strict=args.strict,
     )
     result = VSCodeCapture(options).run()
     payload = {
@@ -66,7 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     capture.add_argument("--out", help="output directory (default: artifacts/longshot/<timestamp>)")
     capture.add_argument("--profile", help=f"VS Code profile dir (default: {DEFAULT_PROFILE})")
-    capture.add_argument("--port", type=int, default=None, help="devtools port (default: first free 9334+)")
+    capture.add_argument(
+        "--port", type=int, default=None, help="devtools port (default: first free 9334+)"
+    )
     capture.add_argument("--code-exe", default=None, help="path to Code.exe")
     capture.add_argument(
         "--extensions-dir",
@@ -75,9 +91,35 @@ def build_parser() -> argparse.ArgumentParser:
         "(e.g. %%USERPROFILE%%\\.vscode\\extensions)",
     )
     capture.add_argument("--keep-window", action="store_true", help="leave the window open")
-    capture.add_argument("--settle", type=float, default=0.4, help="seconds to wait before each frame")
+    capture.add_argument(
+        "--settle", type=float, default=0.4, help="seconds to wait before each frame"
+    )
     capture.add_argument("--max-frames", type=int, default=200)
     capture.add_argument("--overlap", type=int, default=80, help="CSS px of overlap between frames")
+    capture.add_argument("--theme", default=None, help='colour theme, e.g. "Default Light+"')
+    capture.add_argument("--font-size", type=int, default=None, help="editor font size")
+    capture.add_argument(
+        "--line-numbers",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="include the line-number gutter (default: on)",
+    )
+    capture.add_argument(
+        "--minimap",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="keep the minimap in the window (it is still cropped out of the image)",
+    )
+    capture.add_argument(
+        "--window-size",
+        default=None,
+        help="force the capture window size, e.g. 1280x900 (default: VS Code decides)",
+    )
+    capture.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail the run when coverage, seams or heights do not verify",
+    )
     capture.set_defaults(func=cmd_capture)
 
     serve = sub.add_parser("serve", help="run the MCP server on stdio")

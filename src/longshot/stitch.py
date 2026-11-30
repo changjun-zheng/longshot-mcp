@@ -42,7 +42,13 @@ def best_overlap_near(
 def choose_seam_row(
     prev: np.ndarray, cur: np.ndarray, k: int, band: int = 8
 ) -> tuple[int, float]:
-    """Pick the row offset inside the overlap where both frames are emptiest."""
+    """Pick the row offset inside the overlap where both frames are emptiest.
+
+    ``trim`` is the row of ``cur`` that continues the image; the matching row of
+    ``prev`` is ``prev.shape[0] - (k - trim)``, because ``k - trim`` rows are cut
+    from the bottom of ``prev``.
+    """
+    height = prev.shape[0]
     lo = max(band, int(k * 0.3))
     hi = min(cur.shape[0] - band, int(k * 0.7))
     if hi <= lo:
@@ -50,9 +56,10 @@ def choose_seam_row(
     best_t, best_score = k // 2, float("inf")
     for t in range(lo, hi + 1):
         drop = k - t
-        if drop - band < 0:
+        pivot = height - drop
+        if pivot - band < 0 or pivot + band > height:
             continue
-        a = float(prev[drop - band: drop + band].mean())
+        a = float(prev[pivot - band: pivot + band].mean())
         b = float(cur[t - band: t + band].mean())
         score = a + b + 4.0 * abs(a - b)
         if score < best_score:
@@ -103,9 +110,9 @@ def stitch_rgb(
             trim = snapped if 0 < snapped < k_use else k_use // 2
         drop = k_use - trim
 
-        # A seam is "verified" when either the geometric alignment already
-        # matches to noise level, or the pixel-corrected alignment does.
-        seam_verified = score_at_dom <= 0.5 or pixel_score <= 0.5
+        # A seam is "verified" when the alignment matches to anti-aliasing noise
+        # level (light themes sit around 0.5, dark ones below 0.1).
+        seam_verified = min(score_at_dom, pixel_score) <= 1.0
 
         overlaps.append(
             {
