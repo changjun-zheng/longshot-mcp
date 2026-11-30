@@ -1,55 +1,112 @@
 # longshot-mcp
 
-把代码编辑器的**真实像素长截图**做成一键工具，并通过 MCP 暴露给 Agent。
-v0.1 只支持 VS Code（含 Cursor 等 Electron 系编辑器），后续按 §路线图 扩展到
-JetBrains 系列。
+A Model Context Protocol tool that takes **real-pixel long screenshots of code
+editors** — the whole file, or only the ranges you care about.
 
-## 现状
+Current support: **VS Code** (and editors built on the same Electron/Monaco
+stack) on Windows. JetBrains IDEs are on the roadmap.
 
-- 引擎：连接 VS Code 渲染进程的 CDP，按视口滚动 Monaco 编辑区，逐帧截图后用
-  **Monaco 自身的行几何**算重叠、在空白行带上落接缝，拼成一张 RGB 长图。
-- 不注入鼠标/键盘事件：滚动靠 JS 赋值 `scrollTop`。
-- 不改动你正在用的 VS Code：截图在一个临时 profile 的独立窗口里完成，结束即关闭。
-- 每帧像素一致性可校验（`run.json` 里 `score_at_dom_k` 通常在 0.03–1.2，接缝处
-  相邻行差值 0.0），成品高度与 `行数 × 行高` 的偏差通常为 0.0%。
+- [Overview](#overview)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Usage: CLI](#usage-cli)
+- [Usage: MCP](#usage-mcp)
+- [Output](#output)
+- [How it works](#how-it-works)
+- [Limitations](#limitations)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
 
-## 安装
+## Overview
+
+Screenshots of code are usually made for reviews, pull requests, reports or
+course submissions. Re-rendering the source with a syntax highlighter produces
+a pretty image that is **not** what the editor actually showed. This tool
+captures the editor window itself, scrolls it viewport by viewport through the
+Chrome DevTools Protocol, and stitches the frames into a single image with no
+duplicated or missing lines.
+
+## Features
+
+- **Real pixels**: frames come from `Page.captureScreenshot`, not from a
+  re-render. Line numbers, theme, font and syntax colours are whatever the
+  editor uses.
+- **Whole file or selected ranges**: `--from-line/--to-line`, or several
+  disjoint ranges in one image (`--lines "10-40,80-120,150-"`).
+- **Deterministic stitching**: the overlap between frames is derived from the
+  editor's own scroll geometry and confirmed by pixel comparison; seams are cut
+  on blank rows so no glyph is split.
+- **Verification built in**: every run reports coverage, a black-frame check and
+  per-seam confirmation in `run.json`.
+- **Non-intrusive**: a throwaway profile and a separate window are used; the
+  window is closed when the capture ends. Your running editor is never touched,
+  and no synthetic mouse or keyboard input is sent.
+- **Two front ends**: a CLI for humans and an MCP server for agents.
+
+## Requirements
+
+| | |
+|---|---|
+| OS | Windows 10/11 (developed and tested on 10.0.26200) |
+| Editor | VS Code 1.148 (validated; older/newer versions may need selector updates) |
+| Python | 3.11+ |
+| Tooling | [uv](https://docs.astral.sh/uv/) |
+
+## Install
 
 ```bash
+git clone https://github.com/changjun-zheng/longshot-mcp.git
+cd longshot-mcp
 uv sync
 ```
 
-需要本机装有 VS Code。若 `Code.exe` 不在默认位置，用 `--code-exe` 或环境变量
-`LONGSHOT_CODE_EXE` 指定。
+`Code.exe` is discovered automatically from `LOCALAPPDATA`, `PROGRAMFILES`, or a
+per-user install on another drive. If it is not found, pass `--code-exe` or set
+`LONGSHOT_CODE_EXE`.
 
-## CLI
+## Usage: CLI
 
 ```bash
-# 整个文件
+# whole file
 uv run longshot capture samples/Sample.java --out artifacts/demo
 
-# 第 50–120 行
-uv run longshot capture samples/Sample.java --from-line 50 --to-line 120 --out artifacts/range
+# a line range
+uv run longshot capture samples/Sample.java --from-line 50 --to-line 120
 
-# 想保留窗口排查（结束后不自动关闭）
+# only the interesting parts, in one image
+uv run longshot capture samples/Sample.java --lines "10-45,120-180"
+
+# reuse your extension set (theme and language support closer to your daily use)
+uv run longshot capture samples/Sample.java --extensions-dir "%USERPROFILE%\.vscode\extensions"
+
+# keep the window open for inspection
 uv run longshot capture samples/Sample.java --keep-window
-
-# 复用你已有的扩展目录（主题/语言支持接近日常；账户仍不共享）
-uv run longshot capture samples/Sample.java \
-  --extensions-dir "%USERPROFILE%\.vscode\extensions"
 ```
 
-输出目录包含 `frame_XX.png`、`proof.png`、`run.json`（每帧位置、重叠、接缝、校验项）。
+| Option | Default | Meaning |
+|---|---|---|
+| `--from-line`, `--to-line` | `1`, end of file | inclusive line range |
+| `--lines` | – | comma separated ranges, e.g. `10-40,80-120,150-`; overrides the two options above |
+| `--out` | `artifacts/longshot/<timestamp>` | output directory |
+| `--profile` | `%TEMP%\longshot-mcp\profile` | profile used for the throwaway window |
+| `--port` | first free `9334+` | devtools port |
+| `--code-exe` | auto-detected | path to `Code.exe` |
+| `--extensions-dir` | – | reuse an extensions directory instead of `--disable-extensions` |
+| `--keep-window` | off | do not close the window |
+| `--settle` | `0.4` | seconds to wait before each frame |
+| `--overlap` | `80` | CSS pixels of overlap between frames |
 
-## MCP
+## Usage: MCP
 
-stdio 传输，服务器启动命令：
+The server speaks MCP over stdio:
 
 ```bash
 uv run longshot serve
 ```
 
-客户端配置示例（ZCode / Claude Code 等）：
+Client configuration:
 
 ```json
 {
@@ -62,59 +119,95 @@ uv run longshot serve
 }
 ```
 
-工具：
-
-| 工具 | 用途 |
+| Tool | Purpose |
 |---|---|
-| `capture_code_image(file, from_line, to_line, output_dir, keep_window, extensions_dir)` | 采集并拼接，返回 proof 路径与校验结果 |
-| `restitch_capture(out_dir)` | 用已有帧重出 `proof.png`，不再动编辑器 |
-| `capture_environment()` | 报告 Code.exe 路径、profile 位置与是否已初始化 |
+| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification |
+| `restitch_capture` | rebuild `proof.png` from the frames of an earlier run |
+| `capture_environment` | report the detected editor executable and profile location |
 
-## 工作原理
-
-1. 用 `--user-data-dir=<临时 profile> --remote-debugging-port=<空闲端口>` 启动独立窗口，
-   并通过 `--goto file:line:1` 定位到起始行。
-2. 临时 profile 的 `settings.json` 写入固定项：关平滑滚动、关 sticky scroll、
-   关错误装饰（避免红波浪线进图）、关自动更新（防止 `vscode-updating` 互斥体阻塞启动）。
-3. `Runtime.callFunctionOn` 赋值 `scrollTop` 滚动；每次截图前隐藏通知与 sticky 浮层。
-4. Monaco 的 `scrollTop` 只进不出且读回恒为 0，位置以 `.lines-content` 的内联 `top`
-   为准（与行号栏相互校验）。
-5. 重叠由位置差精确得出，像素比对只做交叉验证；接缝落在重叠区最暗的行带，不切字形。
-6. 结束时按 `--user-data-dir` 精确匹配并关闭本工具的窗口，不碰你已有的进程。
-
-## 已知限制
-
-- **只能向下滚**：每次采集从起始行开始；若窗口已被滚到更后面会直接报错。
-- **临时 profile 无账户、无插件**：这是「不碰用户进程」的代价；可用
-  `--extensions-dir` 复用扩展目录，账户状态不共享。
-- 截图是**设备像素**（200% 缩放时是 CSS 尺寸的 2 倍），工具按实测比例换算。
-- 依赖 Monaco 内部选择器（`.monaco-editor`、`.lines-content`、`.overflow-guard`），
-  VS Code 升级可能变化；已内置行号栏回退路径。
-- 一次采集期间窗口不要跨显示器移动（缩放变化会改变窗口尺寸）。
-- 未验证「最小化」窗口的截图行为；被遮挡时可以正常截取。
-
-## 路线图
-
-- **JetBrains（IDEA/PyCharm）**：Swing + JCEF，不走 CDP。计划用 UI Automation 读滚动
-  位置与内容边界、`PrintWindow` 取像素，复用本项目的重叠/接缝算法。
-- **通用 Win32**：同一原生路线（UIA `ScrollPattern` + `PrintWindow`）。
-- **兜底**：对未适配的窗口，可由用户用 ShareX 的滚动截图完成，本工具只负责收图、
-  校验与归档（ShareX 22.5 的滚动截图是 GUI 交互，没有命令行入口）。
-
-## 目录
+## Output
 
 ```
-src/longshot/
-  cdp.py      # CDP 客户端（仅环回地址、禁重定向）
-  stitch.py   # 重叠估计与 RGB 拼接
-  vscode.py   # 会话启动/关闭、滚动采集、校验
-  cli.py      # longshot capture | serve
-  server.py   # MCP 工具
-samples/      # 180 行、每 10 行一个 MARKER 的验证样例
-scripts/gate0_capture.py  # Gate 0 原型（保留作对照）
-artifacts/    # 输出（git 忽略）
+artifacts/longshot/<timestamp>/
+  frame_00.png ...   # one viewport per frame, in device pixels
+  proof.png          # stitched RGB image
+  run.json           # options, per-frame and per-seam metadata, verification
 ```
 
-## 许可
+`run.json` records, for every frame, its scroll position, first visible line,
+clip rectangle and a stabilisation delta; for every seam, the geometric overlap,
+the pixel-verified overlap and whether the two agreed.
 
-MIT，见 `LICENSE`。
+## How it works
+
+1. Launch VS Code with `--user-data-dir=<throwaway> --remote-debugging-port=<free>`
+   and `--goto <file>:<line>:1`.
+2. Pin settings in the throwaway profile: smooth scrolling off, sticky scroll
+   off, validation decorations off, updates off.
+3. Scroll by assigning `scrollTop` through `Runtime.callFunctionOn`, then capture
+   the editor area with `Page.captureScreenshot`.
+4. Reconstruct the overlap from the editor's own geometry (`.lines-content`
+   offset, cross-checked against the gutter's line numbers), verify it against
+   the pixels, and stitch RGB frames.
+5. Close only the window created for this run, matched by its `--user-data-dir`.
+
+The reasoning behind these choices, including the editor bugs that made them
+necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md).
+
+## Limitations
+
+- **Downward scrolling only.** A capture starts at its first requested line;
+  an editor that is already scrolled further cannot be rewound.
+- **The window uses a throwaway profile.** It has no signed-in account and, by
+  default, no extensions. `--extensions-dir` reuses the extensions while keeping
+  the profile isolated; account state is not shared.
+- **Device pixels.** On a 200% display the image is twice the CSS size; the
+  ratio is measured per run.
+- **Internal editor DOM.** Selectors such as `.lines-content` and
+  `.overflow-guard` are not public API; a VS Code upgrade can break them. A
+  gutter-based fallback exists but has not been exercised on newer builds.
+- **One monitor per run.** Moving the window to a display with a different scale
+  changes the viewport size mid-run.
+- Occluded windows capture correctly; minimized windows have not been tested.
+
+## Roadmap
+
+- **JetBrains IDEs** (IDEA, PyCharm): Swing/JCEF applications. Planned approach
+  is UI Automation for scroll position and bounds plus `PrintWindow` for pixels,
+  reusing this project's overlap and seam logic.
+- **Generic Win32**: the same native route through `ScrollPattern`.
+- **Fallback for unsupported windows**: a manual scrolling capture (ShareX is one
+  option) with this tool taking over verification and archiving.
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep changes scoped and verify the
+pipeline before sending a patch:
+
+```bash
+uv sync
+uv run longshot capture samples/Sample.java --out artifacts/check
+```
+
+`samples/Sample.java` has 18 markers (`// MARKER_010` … `// MARKER_180`); a
+correct `proof.png` shows each of them exactly once, in order.
+
+Useful conventions:
+
+- one commit per logical change;
+- keep machine-specific paths and credentials out of code, tests and docs;
+- describe in the commit message which capture path was exercised.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+## Acknowledgements
+
+- [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)
+  documentation for `Page.captureScreenshot` and `Runtime.callFunctionOn`.
+- [ShareX](https://github.com/ShareX/ShareX) — an excellent open-source capture
+  suite; this project does not bundle or link it, but its scrolling capture is a
+  reasonable manual fallback for editors that are not supported yet.
+
+No third-party source code is copied into this repository.
