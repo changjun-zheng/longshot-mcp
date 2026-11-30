@@ -239,10 +239,14 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
 
 ## Roadmap
 
-- **JetBrains IDEs** (IDEA, PyCharm): Swing/JCEF applications. Planned approach
-  is UI Automation for scroll position and bounds plus `PrintWindow` for pixels,
-  reusing this project's overlap and seam logic.
-- **Generic Win32**: the same native route through `ScrollPattern`.
+- **JetBrains IDEs** (IDEA, PyCharm): decided on a companion plugin that reports
+  the visible line range and scroll position over a loopback-only HTTP endpoint;
+  the design and milestones are in
+  [docs/jetbrains-plugin-plan.md](docs/jetbrains-plugin-plan.md). Why the
+  outside-in routes (UI Automation, posted wheel messages, pixel matching) do not
+  work is recorded in [docs/native-platform-notes.md](docs/native-platform-notes.md).
+- **Generic Win32**: reuse the `PrintWindow` capture with an accessibility-driven
+  scroll position.
 - **Fallback for unsupported windows**: a manual scrolling capture (ShareX is one
   option) with this tool taking over verification and archiving.
 
