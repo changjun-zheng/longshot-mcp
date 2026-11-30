@@ -4,7 +4,7 @@ A Model Context Protocol tool that takes **real-pixel long screenshots of code
 editors** — the whole file, or only the ranges you care about.
 
 Current support: **VS Code** (and editors built on the same Electron/Monaco
-stack) on Windows. JetBrains IDEs are on the roadmap.
+stack) on Windows. JetBrains IDEs are not supported yet.
 
 - [Overview](#overview)
 - [Features](#features)
@@ -239,12 +239,12 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
 
 ## Roadmap
 
-- **JetBrains IDEs** (IDEA, PyCharm): decided on a companion plugin that reports
-  the visible line range and scroll position over a loopback-only HTTP endpoint;
-  the design and milestones are in
-  [docs/jetbrains-plugin-plan.md](docs/jetbrains-plugin-plan.md). Why the
-  outside-in routes (UI Automation, posted wheel messages, pixel matching) do not
-  work is recorded in [docs/native-platform-notes.md](docs/native-platform-notes.md).
+- **JetBrains IDEs** (IDEA, PyCharm): not planned for the near term. The
+  outside-in routes were measured and do not work — the details are in
+  [docs/native-platform-notes.md](docs/native-platform-notes.md). The plugin
+  design that would work is written down in
+  [docs/jetbrains-plugin-plan.md](docs/jetbrains-plugin-plan.md) but is not
+  implemented.
 - **Generic Win32**: reuse the `PrintWindow` capture with an accessibility-driven
   scroll position.
 - **Fallback for unsupported windows**: a manual scrolling capture (ShareX is one

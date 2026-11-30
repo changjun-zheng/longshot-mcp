@@ -3,7 +3,7 @@
 [English README](README.md)
 
 把代码编辑器的**真实像素长截图**做成 CLI 与 MCP 工具。当前支持 VS Code
-（以及同一 Electron/Monaco 技术栈的编辑器），Windows 平台；JetBrains 系列在路线图里。
+（以及同一 Electron/Monaco 技术栈的编辑器），Windows 平台；JetBrains 系列暂不支持。
 
 ## 快速开始
 
