@@ -14,6 +14,7 @@ from .vscode import (
     VSCodeCapture,
     close_instance,
     parse_regions,
+    parse_window_size,
 )
 
 
@@ -23,14 +24,12 @@ def _default_out_dir() -> Path:
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
-    window_size = None
-    if args.window_size and args.window_size.lower() != "none":
-        try:
-            width, height = (int(v) for v in args.window_size.lower().split("x"))
-        except ValueError:
-            print(f"invalid --window-size {args.window_size!r}; expected WxH", file=sys.stderr)
-            return 2
-        window_size = (width, height)
+    try:
+        parse_window_size(args.window_size)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    window_size = args.window_size
     options = CaptureOptions(
         file=Path(args.file).resolve(),
         out_dir=Path(args.out).resolve() if args.out else _default_out_dir().resolve(),
@@ -125,7 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument(
         "--window-size",
         default=None,
-        help="force the capture window size, e.g. 1280x900 (default: VS Code decides)",
+        help=f"capture window size, e.g. 1400x900; defaults to "
+        f"{1200}x{800} so widths are reproducible, 'none' lets VS Code decide",
     )
     capture.add_argument(
         "--strict",

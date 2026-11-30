@@ -37,6 +37,9 @@ from .stitch import stitch_rgb, to_gray
 
 DEFAULT_PROFILE = Path(tempfile.gettempdir()) / "longshot-mcp" / "profile"
 
+# A fixed window keeps image widths reproducible; ``window_size="none"`` disables it.
+DEFAULT_WINDOW_SIZE = (1200, 800)
+
 # Settings that make screenshots stable and repeatable in a throwaway profile.
 PROFILE_SETTINGS = {
     # A smooth-scrolling editor paints behind its own scroll state, which tears
@@ -231,7 +234,7 @@ class CaptureOptions:
     font_size: int | None = None
     line_numbers: bool = True
     minimap: bool = True
-    window_size: tuple[int, int] | None = None
+    window_size: str | None = None
     strict: bool = False
     # Cooperative cancellation and progress reporting for long-running callers.
     abort: AbortToken | None = None
@@ -249,8 +252,10 @@ def settings_overrides(options: CaptureOptions) -> dict:
         overrides["editor.lineNumbers"] = "off"
     if not options.minimap:
         overrides["editor.minimap.enabled"] = False
-    if options.window_size:
-        width, height = options.window_size
+
+    size = parse_window_size(options.window_size)
+    if size is not None:
+        width, height = size
         overrides.update(
             {
                 "window.newWindowDimensions": "offset",
@@ -259,6 +264,27 @@ def settings_overrides(options: CaptureOptions) -> dict:
             }
         )
     return overrides
+
+
+def parse_window_size(value: str | tuple[int, int] | None) -> tuple[int, int] | None:
+    """Resolve ``None``/``auto`` to the default size, ``none``/``off`` to nothing.
+
+    Returns ``None`` when the window size should be left to VS Code.
+    """
+    if isinstance(value, tuple):
+        return value
+    text = (value or "auto").strip().lower()
+    if text in ("none", "off", "editor", "vs-code"):
+        return None
+    if text in ("auto", "default", ""):
+        return DEFAULT_WINDOW_SIZE
+    try:
+        width, height = (int(part) for part in text.replace("×", "x").split("x"))
+    except ValueError as exc:
+        raise ValueError(f"invalid window size {value!r}; expected WxH") from exc
+    if width < 400 or height < 300:
+        raise ValueError(f"window size {value!r} is too small to capture code")
+    return (width, height)
 
 
 def parse_regions(spec: str) -> list[tuple[int, int | None]]:

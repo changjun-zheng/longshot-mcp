@@ -99,7 +99,7 @@ uv run longshot capture samples/Sample.java --keep-window
 | `--font-size` | editor default | font size in the capture window |
 | `--line-numbers` / `--no-line-numbers` | on | keep the line-number gutter in the image |
 | `--minimap` / `--no-minimap` | on | whether the window shows a minimap (it is cropped out either way) |
-| `--window-size` | editor default | force the window size, e.g. `1400x900`, for reproducible image widths |
+| `--window-size` | `1200x800` | capture window size for reproducible image widths; `none` lets VS Code decide |
 | `--settle` | `0.4` | seconds to wait before each frame |
 | `--overlap` | `80` | CSS pixels of overlap between frames |
 | `--strict` | off | fail the run when coverage, seams or heights do not verify |

@@ -3,9 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from longshot.vscode import (
+    DEFAULT_WINDOW_SIZE,
     PROFILE_SETTINGS,
     CaptureOptions,
+    parse_window_size,
     settings_overrides,
     write_profile_settings,
 )
@@ -79,5 +83,34 @@ def test_settings_overrides_translate_presentation_options() -> None:
     assert overrides["window.newWindowHeight"] == 900
 
 
-def test_settings_overrides_are_empty_by_default() -> None:
-    assert settings_overrides(_options()) == {}
+def test_settings_overrides_use_the_default_window_size() -> None:
+    overrides = settings_overrides(_options())
+    assert overrides == {
+        "window.newWindowDimensions": "offset",
+        "window.newWindowWidth": DEFAULT_WINDOW_SIZE[0],
+        "window.newWindowHeight": DEFAULT_WINDOW_SIZE[1],
+    }
+
+
+def test_window_size_can_be_disabled() -> None:
+    assert settings_overrides(_options(window_size="none")) == {}
+
+
+@pytest.mark.parametrize("value", [None, "auto", "default", ""])
+def test_window_size_defaults_to_the_fixed_size(value) -> None:
+    assert parse_window_size(value) == DEFAULT_WINDOW_SIZE
+
+
+def test_window_size_parses_explicit_size() -> None:
+    assert parse_window_size("1400x900") == (1400, 900)
+
+
+@pytest.mark.parametrize("value", ["wide", "1400", "abcxdef"])
+def test_window_size_rejects_garbage(value: str) -> None:
+    with pytest.raises(ValueError):
+        parse_window_size(value)
+
+
+def test_window_size_rejects_tiny_windows() -> None:
+    with pytest.raises(ValueError, match="too small"):
+        parse_window_size("320x240")

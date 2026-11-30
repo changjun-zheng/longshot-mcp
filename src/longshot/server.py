@@ -16,7 +16,14 @@ from pathlib import Path
 from mcp.server.mcpserver import Context, MCPServer
 
 from . import __version__
-from .vscode import DEFAULT_PROFILE, AbortToken, CaptureOptions, VSCodeCapture, parse_regions
+from .vscode import (
+    DEFAULT_PROFILE,
+    AbortToken,
+    CaptureOptions,
+    VSCodeCapture,
+    parse_regions,
+    parse_window_size,
+)
 
 mcp = MCPServer("longshot", version=__version__)
 
@@ -77,6 +84,7 @@ async def capture_code_image(
     font_size: int | None = None,
     show_line_numbers: bool = True,
     show_minimap: bool = True,
+    window_size: str | None = None,
     strict: bool = False,
     ctx: Context | None = None,  # injected by the server, not part of the schema
 ) -> dict:
@@ -110,6 +118,9 @@ async def capture_code_image(
         show_line_numbers: include the line-number gutter.
         show_minimap: keep the minimap visible in the window (it is cropped out
             of the image either way).
+        window_size: capture window size such as "1400x900"; defaults to
+            1200x800 so image widths are reproducible, "none" lets VS Code
+            decide.
         strict: fail the run when coverage, seams or heights do not verify.
 
     Returns:
@@ -126,6 +137,10 @@ async def capture_code_image(
             regions = parse_regions(lines)
         except ValueError as exc:
             return {"ok": False, "error": f"invalid lines specification: {exc}"}
+    try:
+        parse_window_size(window_size)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     stamp = time.strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir).expanduser().resolve() if output_dir else (
         MCP_OUTPUT_ROOT / stamp
@@ -145,6 +160,7 @@ async def capture_code_image(
         font_size=int(font_size) if font_size else None,
         line_numbers=bool(show_line_numbers),
         minimap=bool(show_minimap),
+        window_size=window_size,
         strict=bool(strict),
         abort=token,
         on_progress=events.put,

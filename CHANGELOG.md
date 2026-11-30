@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - MCP captures default to `~/.longshot/captures/<timestamp>`; the previous
   relative default depended on the client's working directory.
+- The capture window now defaults to a fixed 1200x800, so two runs over the same
+  file produce the same image width. `--window-size none` restores "let VS Code
+  decide".
 
 ### Added
 
