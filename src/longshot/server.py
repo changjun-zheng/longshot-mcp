@@ -7,17 +7,22 @@ to open.
 
 from __future__ import annotations
 
+import asyncio
+import queue
 import time
+from contextlib import suppress
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from . import __version__
-from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture, parse_regions
+from .vscode import DEFAULT_PROFILE, AbortToken, CaptureOptions, VSCodeCapture, parse_regions
 
 mcp = MCPServer("longshot", version=__version__)
 
-DEFAULT_OUTPUT_ROOT = Path("artifacts") / "longshot"
+# MCP clients start the server from an arbitrary working directory, so captures
+# must not default to a relative path. The CLI keeps its project-local default.
+MCP_OUTPUT_ROOT = Path.home() / ".longshot" / "captures"
 
 
 def _capture(options: CaptureOptions) -> dict:
@@ -30,8 +35,37 @@ def _capture(options: CaptureOptions) -> dict:
     }
 
 
+async def _drain_progress(events: queue.SimpleQueue, ctx: Context) -> None:
+    while True:
+        try:
+            event = events.get_nowait()
+        except queue.Empty:
+            return
+        with suppress(Exception):
+            await ctx.report_progress(event["progress"], None, event.get("message"))
+
+
+async def _run_capture(
+    options: CaptureOptions, token: AbortToken, events: queue.SimpleQueue, ctx: Context
+) -> dict:
+    """Run the blocking capture in a worker thread, forwarding progress."""
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(None, _capture, options)
+    try:
+        while True:
+            done, _ = await asyncio.wait({future}, timeout=0.25)
+            await _drain_progress(events, ctx)
+            if done:
+                return future.result()
+    except asyncio.CancelledError:
+        # The client cancelled: tell the capture to stop between frames and
+        # let it close its own window; the next call gets a fresh port.
+        token.abort()
+        raise
+
+
 @mcp.tool()
-def capture_code_image(
+async def capture_code_image(
     file: str,
     from_line: int = 1,
     to_line: int | None = None,
@@ -44,12 +78,16 @@ def capture_code_image(
     show_line_numbers: bool = True,
     show_minimap: bool = True,
     strict: bool = False,
+    ctx: Context | None = None,  # injected by the server, not part of the schema
 ) -> dict:
     """Capture a long screenshot of a code file in an isolated VS Code window.
 
     Opens the file in a throwaway VS Code profile with a devtools port, scrolls
     the editor viewport by viewport, and stitches the frames into one tall PNG.
     The window is closed afterwards unless ``keep_window`` is true.
+
+    Progress is reported per captured frame, and cancelling the request stops the
+    capture between frames (the window is closed either way).
 
     Args:
         file: absolute path of the file to capture.
@@ -58,7 +96,9 @@ def capture_code_image(
         lines: several ranges captured into a single image, e.g.
             "10-40,80-120,150-". Overrides ``from_line``/``to_line``. Use this
             to capture only the key parts of a file instead of everything.
-        output_dir: directory for frames, proof.png and run.json.
+        output_dir: directory for frames, proof.png and run.json; defaults to
+            ~/.longshot/captures/<timestamp> so the server can run from any
+            working directory.
         keep_window: leave the VS Code window open for inspection.
         extensions_dir: reuse an existing extensions directory (e.g.
             "C:/Users/me/.vscode/extensions") instead of starting without
@@ -88,8 +128,10 @@ def capture_code_image(
             return {"ok": False, "error": f"invalid lines specification: {exc}"}
     stamp = time.strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir).expanduser().resolve() if output_dir else (
-        DEFAULT_OUTPUT_ROOT / stamp
+        MCP_OUTPUT_ROOT / stamp
     ).resolve()
+    token = AbortToken()
+    events: queue.SimpleQueue = queue.SimpleQueue()
     options = CaptureOptions(
         file=target,
         out_dir=out_dir,
@@ -104,8 +146,13 @@ def capture_code_image(
         line_numbers=bool(show_line_numbers),
         minimap=bool(show_minimap),
         strict=bool(strict),
+        abort=token,
+        on_progress=events.put,
     )
-    return _capture(options)
+    if ctx is None:
+        # Called outside a request (e.g. from a test): run it synchronously.
+        return _capture(options)
+    return await _run_capture(options, token, events, ctx)
 
 
 @mcp.tool()

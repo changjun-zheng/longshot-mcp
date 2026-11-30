@@ -8,7 +8,13 @@ import sys
 import time
 from pathlib import Path
 
-from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture, parse_regions
+from .vscode import (
+    DEFAULT_PROFILE,
+    CaptureOptions,
+    VSCodeCapture,
+    close_instance,
+    parse_regions,
+)
 
 
 def _default_out_dir() -> Path:
@@ -46,7 +52,13 @@ def cmd_capture(args: argparse.Namespace) -> int:
         window_size=window_size,
         strict=args.strict,
     )
-    result = VSCodeCapture(options).run()
+    try:
+        result = VSCodeCapture(options).run()
+    except KeyboardInterrupt:
+        # Ctrl+C must not leave a capture window behind.
+        close_instance(options.profile_dir)
+        print(json.dumps({"ok": False, "error": "interrupted"}, ensure_ascii=False))
+        return 130
     payload = {
         "ok": result.error is None,
         "proof": str(result.proof) if result.proof else None,

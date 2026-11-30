@@ -116,6 +116,11 @@ The server speaks MCP over stdio:
 uv run longshot serve
 ```
 
+Captures taken through MCP default to `~/.longshot/captures/<timestamp>` instead
+of a path relative to the server's working directory, which is arbitrary for a
+client-launched process. Progress is reported once per captured frame, and
+cancelling the request stops the capture between frames and closes the window.
+
 Client configuration:
 
 ```json

@@ -24,6 +24,8 @@ import string
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -186,6 +188,28 @@ SCROLL_FN = "async function (v) { return await this.scrollStep(v); }"
 HIDE_FN = "function () { return this.hideOverlays(); }"
 
 
+class CaptureAborted(RuntimeError):
+    """Raised when the caller asked to stop a running capture."""
+
+
+class AbortToken:
+    """Cooperative cancellation flag shared with the caller.
+
+    The capture checks it between frames; aborting it makes the run close its
+    window and report ``aborted`` instead of a half-written proof.
+    """
+
+    def __init__(self) -> None:
+        self._aborted = False
+
+    def abort(self) -> None:
+        self._aborted = True
+
+    @property
+    def aborted(self) -> bool:
+        return self._aborted
+
+
 @dataclass
 class CaptureOptions:
     file: Path
@@ -209,6 +233,9 @@ class CaptureOptions:
     minimap: bool = True
     window_size: tuple[int, int] | None = None
     strict: bool = False
+    # Cooperative cancellation and progress reporting for long-running callers.
+    abort: AbortToken | None = None
+    on_progress: Callable[[dict], None] | None = None
 
 
 def settings_overrides(options: CaptureOptions) -> dict:
@@ -274,6 +301,7 @@ class CaptureResult:
     verification: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     error: str | None = None
+    aborted: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -285,6 +313,7 @@ class CaptureResult:
             "verification": self.verification,
             "notes": self.notes,
             "error": self.error,
+            "aborted": self.aborted,
         }
 
 
@@ -429,6 +458,26 @@ class VSCodeCapture:
         self._proc: subprocess.Popen | None = None
         self._cdp: CDP | None = None
 
+    # -- cancellation and progress --------------------------------------
+    def _check_abort(self) -> None:
+        if self.options.abort is not None and self.options.abort.aborted:
+            raise CaptureAborted("aborted by the caller")
+
+    def _progress(self, stage: str, frames: int = 0, message: str = "") -> None:
+        callback = self.options.on_progress
+        if callback is None:
+            return
+        with suppress(Exception):
+            # A progress sink must never break a capture.
+            callback(
+                {
+                    "stage": stage,
+                    "frames": frames,
+                    "progress": frames,
+                    "message": message or stage,
+                }
+            )
+
     # -- session ---------------------------------------------------------
     def _launch(self, port: int) -> None:
         opts = self.options
@@ -456,7 +505,9 @@ class VSCodeCapture:
     def _wait_ready(self, port: int) -> dict:
         deadline = time.time() + self.options.ready_timeout
         last: dict = {"ok": False, "reason": "not connected"}
+        self._progress("waiting", message="waiting for the editor window")
         while time.time() < deadline:
+            self._check_abort()
             time.sleep(0.6)
             try:
                 target = find_page_target(port)
@@ -574,6 +625,7 @@ class VSCodeCapture:
         target_end = min(end_px, text_end)
 
         while len(frames) < opts.max_frames:
+            self._check_abort()
             before = self._cdp.call(PROBE_FN)
             # Notifications can pop up mid-run (e.g. "extensions disabled"),
             # so re-hide fixed overlays before every frame.
@@ -610,6 +662,12 @@ class VSCodeCapture:
             frames.append(rgb)
             positions.append(pos)
             self._record_frame(png, rgb, state, pos, base, settle_diffs, region)
+            first = self.result.frames[-1]["first_number"]
+            self._progress(
+                "frame",
+                frames=len(self.result.frames),
+                message=f"region {region}, line {first if first else '?'}",
+            )
 
             if positions[-1] + client_h >= target_end - 1:
                 break
@@ -708,15 +766,18 @@ class VSCodeCapture:
             raise FileNotFoundError(f"file not found: {opts.file}")
 
         regions = opts.regions or [(opts.from_line, opts.to_line)]
+        self._check_abort()
         port = pick_free_port(opts.port)
         self.result.geometry["port"] = port
         self.result.notes.append(f"profile: {opts.profile_dir}")
         self._launch(port)
+        self._progress("launching", message=f"launched on port {port}")
         try:
             probe = self._wait_ready(port)
             assert self._cdp is not None
             self.result.notes.append(f"fixed overlays hidden: {self._cdp.call(HIDE_FN)}")
             probe = self._cdp.call(PROBE_FN)
+            self._progress("ready", message="editor ready")
 
             client_h = float(probe["clientHeight"])
             line_h = float(probe.get("lineHeight") or 19.0)
@@ -740,8 +801,15 @@ class VSCodeCapture:
             region_meta: list[dict] = []
             last_line_in_image = 0
             for index, (start_line, end_line) in enumerate(regions):
+                self._check_abort()
                 start_px = (start_line - 1) * line_h
                 end_px = (end_line * line_h) if end_line else text_end
+                self._progress(
+                    "region",
+                    frames=len(self.result.frames),
+                    message=f"region {index + 1}/{len(regions)}: lines "
+                    f"{start_line}-{end_line or 'end'}",
+                )
                 frames, positions = self._capture_region(
                     start_px, end_px, client_h, line_h, text_end, step_css, index
                 )
@@ -766,6 +834,8 @@ class VSCodeCapture:
 
             gap_dev = int(round(12 * self.result.geometry.get("image_scale", 1.0)))
             canvas = self._combine(pieces, gap_dev if len(pieces) > 1 else 0)
+            self._check_abort()
+            self._progress("writing", frames=len(self.result.frames), message="writing proof.png")
             proof = opts.out_dir / "proof.png"
             Image.fromarray(canvas.astype("uint8")).save(proof)
             self.result.proof = proof
@@ -832,6 +902,10 @@ class VSCodeCapture:
                 json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
             )
             self.result.notes.append(f"proof: {proof} {canvas.shape[1]}x{canvas.shape[0]}")
+            self._progress("done", frames=len(self.result.frames), message="capture finished")
+        except CaptureAborted:
+            self.result.aborted = True
+            self.result.error = "aborted by the caller"
         except Exception as exc:  # noqa: BLE001 - report, do not crash the caller
             self.result.error = f"{type(exc).__name__}: {exc}"
         finally:

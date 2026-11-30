@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- MCP captures default to `~/.longshot/captures/<timestamp>`; the previous
+  relative default depended on the client's working directory.
+
+### Added
+
+- Progress notifications (one per captured frame, plus launch/ready/region/
+  writing stages) and cooperative cancellation: cancelling a request stops the
+  capture between frames and closes the window.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
