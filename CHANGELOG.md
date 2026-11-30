@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `scripts/pii_scan.py`: scans tracked files for phone numbers, ID numbers,
+  private IPv4 addresses and local user paths, ignoring hash-like digit runs in
+  lockfiles. A line can opt out with `privacy:allow`.
 - Progress notifications (one per captured frame, plus launch/ready/region/
   writing stages) and cooperative cancellation: cancelling a request stops the
   capture between frames and closes the window.

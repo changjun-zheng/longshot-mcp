@@ -109,7 +109,7 @@ async def capture_code_image(
             working directory.
         keep_window: leave the VS Code window open for inspection.
         extensions_dir: reuse an existing extensions directory (e.g.
-            "C:/Users/me/.vscode/extensions") instead of starting without
+            "C:/Users/<user>/.vscode/extensions") instead of starting without
             extensions; language servers may draw diagnostics unless
             "editor.renderValidationDecorations" is off (the default profile
             already sets that).
