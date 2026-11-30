@@ -95,8 +95,18 @@ uv run longshot capture samples/Sample.java --keep-window
 | `--code-exe` | auto-detected | path to `Code.exe` |
 | `--extensions-dir` | – | reuse an extensions directory instead of `--disable-extensions` |
 | `--keep-window` | off | do not close the window |
+| `--theme` | editor default | colour theme for the capture window, e.g. `"Default Light+"` |
+| `--font-size` | editor default | font size in the capture window |
+| `--line-numbers` / `--no-line-numbers` | on | keep the line-number gutter in the image |
+| `--minimap` / `--no-minimap` | on | whether the window shows a minimap (it is cropped out either way) |
+| `--window-size` | editor default | force the window size, e.g. `1400x900`, for reproducible image widths |
 | `--settle` | `0.4` | seconds to wait before each frame |
 | `--overlap` | `80` | CSS pixels of overlap between frames |
+| `--strict` | off | fail the run when coverage, seams or heights do not verify |
+
+`--strict` turns the per-run checks into an exit code: a warning about missing
+coverage, a blank frame, an unverified seam or a height drift above 0.5% makes
+the command fail while still writing `proof.png` and `run.json` for inspection.
 
 ## Usage: MCP
 
@@ -185,12 +195,16 @@ Issues and pull requests are welcome. Please keep changes scoped and verify the
 pipeline before sending a patch:
 
 ```bash
-uv sync
-uv run longshot capture samples/Sample.java --out artifacts/check
+uv sync --group dev
+uv run ruff check src tests scripts
+uv run pytest -q
+uv run longshot capture samples/Sample.java --out artifacts/check --strict
 ```
 
 `samples/Sample.java` has 18 markers (`// MARKER_010` … `// MARKER_180`); a
-correct `proof.png` shows each of them exactly once, in order.
+correct `proof.png` shows each of them exactly once, in order. CI runs the lint
+and unit tests on every push and pull request; the capture itself is not part of
+CI because it needs a desktop session with VS Code installed.
 
 Useful conventions:
 

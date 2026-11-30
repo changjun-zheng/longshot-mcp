@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-30
+
+### Added
+
+- Long screenshots of a VS Code window over the Chrome DevTools Protocol:
+  scroll the Monaco viewport by viewport, capture with
+  `Page.captureScreenshot`, stitch the frames into one RGB image.
+- Line ranges (`--from-line/--to-line`) and several disjoint ranges in a single
+  image (`--lines "10-40,80-120,150-"`); ranges shorter than a viewport are
+  cropped from one frame instead of stitched.
+- Presentation options for the throwaway window: `--theme`, `--font-size`,
+  `--[no-]line-numbers`, `--[no-]minimap`, `--window-size`.
+- `--strict` turns the per-run checks (coverage, blank frames, seam agreement,
+  height drift) into a failing exit code.
+- MCP server (`longshot serve`) with `capture_code_image`, `restitch_capture`
+  and `capture_environment`.
+- `run.json` records every frame and seam, so a capture can be audited or
+  re-stitched without touching the editor again.
+- Unit tests for stitching, region parsing, profile settings and CDP URL
+  validation; Ruff configuration and a CI workflow.
+
+### Fixed
+
+- Seam placement sampled the wrong rows of the previous frame when looking for
+  the emptiest band between frames.
+- Captures started with a profile that allowed smooth scrolling and automatic
+  updates, which respectively tore the seams and let a pending installer block
+  new windows.
+- The position probe depended on the line-number gutter, so
+  `--no-line-numbers` failed to become ready.
+- A viewport that did not advance is now reported instead of being duplicated.
