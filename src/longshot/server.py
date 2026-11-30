@@ -14,7 +14,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from . import __version__
-from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture
+from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture, parse_regions
 
 mcp = MCPServer("longshot", version=__version__)
 
@@ -36,6 +36,7 @@ def capture_code_image(
     file: str,
     from_line: int = 1,
     to_line: int | None = None,
+    lines: str | None = None,
     output_dir: str | None = None,
     keep_window: bool = False,
     extensions_dir: str | None = None,
@@ -50,6 +51,9 @@ def capture_code_image(
         file: absolute path of the file to capture.
         from_line: first line to include (1-based).
         to_line: last line to include; omit to capture to the end of the file.
+        lines: several ranges captured into a single image, e.g.
+            "10-40,80-120,150-". Overrides ``from_line``/``to_line``. Use this
+            to capture only the key parts of a file instead of everything.
         output_dir: directory for frames, proof.png and run.json.
         keep_window: leave the VS Code window open for inspection.
         extensions_dir: reuse an existing extensions directory (e.g.
@@ -59,10 +63,19 @@ def capture_code_image(
             already sets that).
 
     Returns:
-        A summary with the proof path, frame metadata, stitch geometry and
-        verification flags (coverage, black-frame check, seam agreement).
+        A summary with the proof path, per-region and per-frame metadata, stitch
+        geometry and verification flags (coverage, black-frame check, seam
+        agreement).
     """
     target = Path(file).expanduser().resolve()
+    if not target.is_file():
+        return {"ok": False, "error": f"file not found: {target}"}
+    regions = None
+    if lines:
+        try:
+            regions = parse_regions(lines)
+        except ValueError as exc:
+            return {"ok": False, "error": f"invalid lines specification: {exc}"}
     stamp = time.strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir).expanduser().resolve() if output_dir else (
         DEFAULT_OUTPUT_ROOT / stamp
@@ -72,6 +85,7 @@ def capture_code_image(
         out_dir=out_dir,
         from_line=max(1, int(from_line)),
         to_line=int(to_line) if to_line else None,
+        regions=regions,
         profile_dir=DEFAULT_PROFILE,
         extensions_dir=extensions_dir,
         keep_window=bool(keep_window),

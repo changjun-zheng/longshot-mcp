@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture
+from .vscode import DEFAULT_PROFILE, CaptureOptions, VSCodeCapture, parse_regions
 
 
 def _default_out_dir() -> Path:
@@ -22,6 +22,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         out_dir=Path(args.out).resolve() if args.out else _default_out_dir().resolve(),
         from_line=args.from_line,
         to_line=args.to_line,
+        regions=parse_regions(args.lines) if args.lines else None,
         profile_dir=Path(args.profile).resolve() if args.profile else DEFAULT_PROFILE,
         port=args.port,
         code_exe=args.code_exe,
@@ -57,6 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("file", help="file to capture (opened in an isolated VS Code window)")
     capture.add_argument("--from-line", type=int, default=1, help="first line to include")
     capture.add_argument("--to-line", type=int, default=None, help="last line to include")
+    capture.add_argument(
+        "--lines",
+        default=None,
+        help="several ranges in one image, e.g. \"10-40,80-120,150-\" "
+        "(overrides --from-line/--to-line)",
+    )
     capture.add_argument("--out", help="output directory (default: artifacts/longshot/<timestamp>)")
     capture.add_argument("--profile", help=f"VS Code profile dir (default: {DEFAULT_PROFILE})")
     capture.add_argument("--port", type=int, default=None, help="devtools port (default: first free 9334+)")

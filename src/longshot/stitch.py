@@ -91,13 +91,21 @@ def stitch_rgb(
         pixel_k, pixel_score, score_at_dom = best_overlap_near(
             grays[i - 1], grays[i], k_dev, search=int(round(16 * scale))
         )
-        k_use = pixel_k if pixel_score < 0.9 * score_at_dom else k_dev
+        # Only override the geometry when the DOM offset is visibly wrong: at
+        # sub-pixel-difference levels both candidates score like noise, and
+        # following the pixel minimum would shift the seam by a few pixels.
+        follow_pixels = score_at_dom > 0.5 and pixel_score < 0.75 * score_at_dom
+        k_use = pixel_k if follow_pixels else k_dev
         trim, seam_score = choose_seam_row(grays[i - 1], grays[i], k_use)
         if seam_score > 90:
             boundary = round((positions[i] + (k_use / scale) / 2.0) / line_height) * line_height
             snapped = int(round((boundary - positions[i]) * scale))
             trim = snapped if 0 < snapped < k_use else k_use // 2
         drop = k_use - trim
+
+        # A seam is "verified" when either the geometric alignment already
+        # matches to noise level, or the pixel-corrected alignment does.
+        seam_verified = score_at_dom <= 0.5 or pixel_score <= 0.5
 
         overlaps.append(
             {
@@ -113,7 +121,9 @@ def stitch_rgb(
                 "pixel_best_k": pixel_k,
                 "pixel_best_score": round(pixel_score, 3),
                 "score_at_dom_k": round(score_at_dom, 3),
+                "used_pixel_override": follow_pixels,
                 "pixel_agrees": abs(pixel_k - k_dev) <= 2 * scale,
+                "seam_verified": seam_verified,
             }
         )
         canvas = np.vstack([canvas[: canvas.shape[0] - drop], frames_rgb[i][trim:]])

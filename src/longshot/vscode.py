@@ -191,6 +191,7 @@ class CaptureOptions:
     out_dir: Path
     from_line: int = 1
     to_line: int | None = None
+    regions: list[tuple[int, int | None]] | None = None
     profile_dir: Path = DEFAULT_PROFILE
     port: int | None = None
     code_exe: str | None = None
@@ -200,6 +201,37 @@ class CaptureOptions:
     max_frames: int = 200
     overlap_css: int = 80
     ready_timeout: float = 90.0
+
+
+def parse_regions(spec: str) -> list[tuple[int, int | None]]:
+    """Parse ``"10-40,80-120,150-"`` into ascending, non-overlapping regions.
+
+    A region may be a single line (``42``), a closed range (``10-40``) or an
+    open range to the end of the file (``150-``).
+    """
+    regions: list[tuple[int, int | None]] = []
+    for chunk in spec.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            start_text, end_text = chunk.split("-", 1)
+            start = int(start_text.strip())
+            end = int(end_text.strip()) if end_text.strip() else None
+        else:
+            start = end = int(chunk)
+        if start < 1:
+            raise ValueError(f"invalid line number in {chunk!r}")
+        if end is not None and end < start:
+            raise ValueError(f"region {chunk!r} ends before it starts")
+        regions.append((start, end))
+    if not regions:
+        raise ValueError("empty region specification")
+    for previous, current in zip(regions, regions[1:]):
+        previous_end = previous[1] if previous[1] is not None else 2**31
+        if current[0] <= previous_end:
+            raise ValueError("regions must be ascending and non-overlapping")
+    return regions
 
 
 @dataclass
@@ -427,11 +459,14 @@ class VSCodeCapture:
         """Capture until two consecutive screenshots agree (no mid-scroll frame)."""
         assert self._cdp is not None
         time.sleep(settle)
+        # A toast can slide in while we wait, so hide again right before the shot.
+        self._cdp.call(HIDE_FN)
         png = capture_png(self._cdp, clip)
         diffs: list[float] = []
         previous = to_gray(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
         for _ in range(attempts):
             time.sleep(0.25)
+            self._cdp.call(HIDE_FN)
             nxt = capture_png(self._cdp, clip)
             current = to_gray(np.asarray(Image.open(io.BytesIO(nxt)).convert("RGB")))
             diff = float(np.abs(previous - current).mean())
@@ -441,14 +476,174 @@ class VSCodeCapture:
                 break
         return png, diffs
 
+    def _record_frame(
+        self, png: bytes, rgb: np.ndarray, state: dict, pos: float, base: float,
+        settle_diffs: list[float], region: int,
+    ) -> None:
+        opts = self.options
+        index = len(self.result.frames)
+        frame_path = opts.out_dir / f"frame_{index:02d}.png"
+        frame_path.write_bytes(png)
+        info = state.get("firstLineInfo") or {}
+        self.result.frames.append(
+            {
+                "path": str(frame_path),
+                "region": region,
+                "position_css": round(pos - base, 2),
+                "first_line": state.get("firstLine"),
+                "first_number": info.get("firstNumber"),
+                "remaining_css": state.get("remaining"),
+                "clip": _format_clip(state["clip"]),
+                "image": [int(rgb.shape[1]), int(rgb.shape[0])],
+                "mean_luma": round(float(rgb.mean()), 2),
+                "settle_diffs": settle_diffs,
+            }
+        )
+
+    def _capture_region(
+        self,
+        start_px: float,
+        end_px: float,
+        client_h: float,
+        line_h: float,
+        text_end: float,
+        step_css: float,
+        region: int,
+    ) -> tuple[list[np.ndarray], list[float]]:
+        """Scroll down to ``start_px`` and capture until ``end_px`` is covered."""
+        assert self._cdp is not None
+        opts = self.options
+
+        state = self._cdp.call(PROBE_FN)
+        pos = self._position(state, line_h)
+        if pos is None:
+            raise RuntimeError("cannot read content position")
+        if pos > start_px + line_h:
+            raise RuntimeError(
+                f"editor is at line {pos / line_h + 1:.0f}, past the requested start "
+                f"line {start_px / line_h + 1:.0f}; Monaco cannot scroll upwards"
+            )
+        if pos < start_px - 1:
+            moved = self._cdp.call(SCROLL_FN, float(start_px - pos))
+            if not moved or not moved.get("ok"):
+                raise RuntimeError(f"cannot scroll to the start of the region: {moved}")
+            state = self._cdp.call(PROBE_FN)
+
+        frames: list[np.ndarray] = []
+        positions: list[float] = []
+        base: float | None = None
+        remaining = float(state["remaining"])
+        target_end = min(end_px, text_end)
+
+        while len(frames) < opts.max_frames:
+            before = self._cdp.call(PROBE_FN)
+            # Notifications can pop up mid-run (e.g. "extensions disabled"),
+            # so re-hide fixed overlays before every frame.
+            self._cdp.call(HIDE_FN)
+            png, settle_diffs = self._stable_capture(before["clip"], opts.settle)
+            state = self._cdp.call(PROBE_FN)
+            pos = self._position(state, line_h)
+            if pos is None:
+                raise RuntimeError(f"frame {len(self.result.frames)}: cannot read position")
+            if base is None:
+                base = pos
+            rgb = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+            frames.append(rgb)
+            positions.append(pos)
+            self._record_frame(png, rgb, state, pos, base, settle_diffs, region)
+
+            if positions[-1] + client_h >= target_end - 1:
+                break
+            if remaining <= client_h + 1:
+                self.result.notes.append(f"bottom reached in region {region}")
+                break
+            delta = min(step_css, (target_end - client_h) - positions[-1])
+            if delta <= 2:
+                break
+            moved = self._cdp.call(SCROLL_FN, float(delta))
+            if not moved or not moved.get("ok"):
+                self.result.notes.append(f"scroll failed: {moved}")
+                break
+            if float(moved.get("applied") or 0) <= 2:
+                self.result.notes.append(f"no movement left in region {region}")
+                break
+            remaining = float(moved["remaining"])
+
+        return frames, positions
+
+    def _compose_piece(
+        self,
+        frames: list[np.ndarray],
+        positions: list[float],
+        client_h: float,
+        line_h: float,
+        start_px: float,
+        end_px: float,
+        text_end: float,
+        region: int,
+    ) -> tuple[np.ndarray, list[dict], dict]:
+        """Turn one region's frames into a single image."""
+        if not frames:
+            raise RuntimeError(f"region {region}: no frames captured")
+        scale = frames[0].shape[0] / client_h
+        base = positions[0]
+        target_end = min(end_px, text_end)
+
+        if len(frames) == 1:
+            # A range shorter than one viewport needs a crop, not a stitch.
+            frame = frames[0]
+            top = max(0, int(round((start_px - base) * scale)))
+            bottom = min(frame.shape[0], int(round((target_end - base) * scale)))
+            if bottom - top < 10:
+                raise RuntimeError(f"region {region}: requested range is empty")
+            canvas = frame[top:bottom]
+            geometry = {
+                "image_scale": round(scale, 3),
+                "expected_proof_height_dev_px": bottom - top,
+                "proof_height_px": int(canvas.shape[0]),
+                "height_deviation_pct": 0.0,
+            }
+            self.result.notes.append(f"region {region}: single frame cropped")
+            return canvas, [], geometry
+
+        canvas, overlaps, geometry = stitch_rgb(frames, positions, client_h, line_h, base)
+        # The last frame can overshoot the requested end when the file ends first.
+        overshoot = int(round((positions[-1] + client_h - target_end) * scale))
+        if overshoot > 0 and canvas.shape[0] - overshoot > 10:
+            canvas = canvas[: canvas.shape[0] - overshoot]
+            geometry["expected_proof_height_dev_px"] -= overshoot
+            geometry["proof_height_px"] = int(canvas.shape[0])
+            geometry["height_deviation_pct"] = round(
+                100 * (canvas.shape[0] - geometry["expected_proof_height_dev_px"])
+                / geometry["expected_proof_height_dev_px"], 2
+            )
+        for item in overlaps:
+            item["region"] = region
+        return canvas, overlaps, geometry
+
+    @staticmethod
+    def _combine(pieces: list[np.ndarray], gap_dev: int = 0) -> np.ndarray:
+        if len(pieces) == 1:
+            return pieces[0]
+        background = np.median(pieces[0][-8:].reshape(-1, 3), axis=0).astype(np.uint8)
+        parts: list[np.ndarray] = []
+        for index, piece in enumerate(pieces):
+            if index and gap_dev > 0:
+                parts.append(
+                    np.tile(background, (gap_dev, piece.shape[1], 1)).astype(np.uint8)
+                )
+            parts.append(piece)
+        return np.vstack(parts)
+
     def run(self) -> CaptureResult:
         opts = self.options
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         opts.profile_dir.mkdir(parents=True, exist_ok=True)
         write_profile_settings(opts.profile_dir)
         if not opts.file.is_file():
-            raise FileNotFoundError(f"sample file not found: {opts.file}")
+            raise FileNotFoundError(f"file not found: {opts.file}")
 
+        regions = opts.regions or [(opts.from_line, opts.to_line)]
         port = pick_free_port(opts.port)
         self.result.geometry["port"] = port
         self.result.notes.append(f"profile: {opts.profile_dir}")
@@ -462,21 +657,7 @@ class VSCodeCapture:
             client_h = float(probe["clientHeight"])
             line_h = float(probe.get("lineHeight") or 19.0)
             content_h = float(probe["remaining"])
-            start_pos = self._position(probe, line_h) or 0.0
-            target_start = (opts.from_line - 1) * line_h
             text_end = content_h - client_h + line_h
-            target_end = (opts.to_line * line_h) if opts.to_line else text_end
-
-            if start_pos > target_start + line_h:
-                raise RuntimeError(
-                    f"editor opened at {start_pos:.0f} px (line "
-                    f"{start_pos / line_h + 1:.0f}), beyond the requested start line "
-                    f"{opts.from_line}; Monaco cannot scroll upwards"
-                )
-            if start_pos < target_start - line_h:
-                self._cdp.call(SCROLL_FN, float(target_start - start_pos))
-                self.result.notes.append(f"scrolled down to requested start line {opts.from_line}")
-
             step_css = max(40.0, client_h - opts.overlap_css)
             self.result.geometry.update(
                 {
@@ -487,131 +668,83 @@ class VSCodeCapture:
                     "step_css": round(step_css, 2),
                     "dpr": probe.get("dpr"),
                     "visibility": probe.get("visibility"),
+                    "regions_requested": [[start, end] for start, end in regions],
                 }
             )
 
-            rgb_frames: list[np.ndarray] = []
-            positions: list[float] = []
-            base: float | None = None
-            remaining = content_h
-
-            while len(rgb_frames) < opts.max_frames:
-                before = self._cdp.call(PROBE_FN)
-                # Notifications can pop up mid-run (e.g. "extensions disabled"),
-                # so re-hide fixed overlays before every frame.
-                self._cdp.call(HIDE_FN)
-                png, settle_diffs = self._stable_capture(before["clip"], opts.settle)
-                state = self._cdp.call(PROBE_FN)
-                pos = self._position(state, line_h)
-                if pos is None:
-                    raise RuntimeError(f"frame {len(rgb_frames)}: cannot read content position")
-                if base is None:
-                    base = pos
-
-                rgb = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
-                rgb_frames.append(rgb)
-                positions.append(pos)
-                frame_path = opts.out_dir / f"frame_{len(rgb_frames) - 1:02d}.png"
-                frame_path.write_bytes(png)
-                info = state.get("firstLineInfo") or {}
-                self.result.frames.append(
+            pieces: list[np.ndarray] = []
+            region_meta: list[dict] = []
+            last_line_in_image = 0
+            for index, (start_line, end_line) in enumerate(regions):
+                start_px = (start_line - 1) * line_h
+                end_px = (end_line * line_h) if end_line else text_end
+                frames, positions = self._capture_region(
+                    start_px, end_px, client_h, line_h, text_end, step_css, index
+                )
+                piece, overlaps, geometry = self._compose_piece(
+                    frames, positions, client_h, line_h, start_px, end_px, text_end, index
+                )
+                pieces.append(piece)
+                self.result.overlaps.extend(overlaps)
+                scale = frames[0].shape[0] / client_h
+                region_meta.append(
                     {
-                        "path": str(frame_path),
-                        "position_css": round(pos - base, 2),
-                        "first_line": state.get("firstLine"),
-                        "first_number": info.get("firstNumber"),
-                        "remaining_css": state.get("remaining"),
-                        "clip": _format_clip(state["clip"]),
-                        "image": [int(rgb.shape[1]), int(rgb.shape[0])],
-                        "mean_luma": round(float(rgb.mean()), 2),
-                        "settle_diffs": settle_diffs,
+                        "region": index,
+                        "from_line": start_line,
+                        "to_line": end_line,
+                        "frames": len(frames),
+                        "size_px": [int(piece.shape[1]), int(piece.shape[0])],
+                        "height_deviation_pct": geometry["height_deviation_pct"],
                     }
                 )
+                last_line_in_image = int(min(end_px, text_end) // line_h)
+                self.result.geometry["image_scale"] = round(scale, 3)
 
-                if remaining <= client_h + 1:
-                    self.result.notes.append(f"bottom reached at frame {len(rgb_frames) - 1}")
-                    break
-                if positions[-1] + client_h >= min(target_end, text_end) - 1:
-                    self.result.notes.append(f"requested range covered at frame {len(rgb_frames) - 1}")
-                    break
-
-                delta = min(step_css, (min(target_end, text_end) - client_h) - positions[-1])
-                if delta <= 2:
-                    break
-                moved = self._cdp.call(SCROLL_FN, float(delta))
-                if not moved or not moved.get("ok"):
-                    self.result.notes.append(f"scroll failed: {moved}")
-                    break
-                remaining = float(moved["remaining"])
-
-            if not rgb_frames:
-                raise RuntimeError("no frames captured")
-
-            scale = rgb_frames[0].shape[0] / client_h
-            if len(rgb_frames) == 1:
-                # A range shorter than one viewport needs a crop, not a stitch.
-                frame = rgb_frames[0]
-                offset = base or 0.0
-                top_dev = max(0, int(round((target_start - offset) * scale)))
-                bottom_dev = min(
-                    frame.shape[0],
-                    int(round((min(target_end, text_end) - offset) * scale)),
-                )
-                if bottom_dev - top_dev < 10:
-                    raise RuntimeError(
-                        "requested range is empty or lies outside the visible area"
-                    )
-                canvas = frame[top_dev:bottom_dev]
-                overlaps = []
-                geometry = {
-                    "image_scale": round(scale, 3),
-                    "expected_proof_height_dev_px": bottom_dev - top_dev,
-                    "proof_height_px": int(canvas.shape[0]),
-                    "height_deviation_pct": 0.0,
-                }
-                self.result.notes.append("single frame cropped (range fits in one viewport)")
-            else:
-                canvas, overlaps, geometry = stitch_rgb(
-                    rgb_frames, positions, client_h, line_h, base or 0.0
-                )
-            self.result.overlaps = overlaps
-            self.result.geometry.update(geometry)
+            gap_dev = int(round(12 * self.result.geometry.get("image_scale", 1.0)))
+            canvas = self._combine(pieces, gap_dev if len(pieces) > 1 else 0)
             proof = opts.out_dir / "proof.png"
             Image.fromarray(canvas.astype("uint8")).save(proof)
             self.result.proof = proof
+            self.result.geometry["proof_height_px"] = int(canvas.shape[0])
 
             first_line = self.result.frames[0]["first_number"]
-            last_px = positions[-1] + client_h
-            last_in_image = int(min(target_end, text_end) // line_h)
             self.result.verification = {
+                "regions": region_meta,
                 "first_line": first_line,
-                "last_line_in_image": last_in_image,
-                "last_line_visible": int(last_px // line_h),
+                "last_line_in_image": last_line_in_image,
                 "requested_from_line": opts.from_line,
                 "requested_to_line": opts.to_line,
                 "size_px": [int(canvas.shape[1]), int(canvas.shape[0])],
-                "height_deviation_pct": geometry["height_deviation_pct"],
-                "all_frames_visible_content": all(f["mean_luma"] > 2 for f in self.result.frames),
-                "seams_pixel_agreed": all(o["pixel_agrees"] for o in overlaps),
+                "all_frames_visible_content": all(
+                    f["mean_luma"] > 2 for f in self.result.frames
+                ),
+                "seams_verified": all(
+                    o["seam_verified"] for o in self.result.overlaps
+                ),
             }
-            if opts.to_line and last_in_image < opts.to_line:
-                self.result.notes.append(
-                    f"warning: coverage stopped at line "
-                    f"{last_in_image} < requested {opts.to_line}"
-                )
-            run_json = opts.out_dir / "run.json"
+            for meta in region_meta:
+                end = meta["to_line"]
+                if end and meta["height_deviation_pct"]:
+                    self.result.notes.append(
+                        f"warning: region {meta['region']} deviates "
+                        f"{meta['height_deviation_pct']}% from the expected height"
+                    )
+
             payload = {
                 "options": {
                     "file": str(opts.file),
                     "from_line": opts.from_line,
                     "to_line": opts.to_line,
+                    "regions": [[start, end] for start, end in regions],
                     "port": port,
                     "profile_dir": str(opts.profile_dir),
                     "extensions_dir": opts.extensions_dir,
                 },
                 **self.result.as_dict(),
             }
-            run_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            (opts.out_dir / "run.json").write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
             self.result.notes.append(f"proof: {proof} {canvas.shape[1]}x{canvas.shape[0]}")
         except Exception as exc:  # noqa: BLE001 - report, do not crash the caller
             self.result.error = f"{type(exc).__name__}: {exc}"
