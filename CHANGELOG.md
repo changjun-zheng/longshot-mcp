@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 - Content-level verification: line-number continuity across frames and a text
   comparison of each frame's first visible line (and the final frame's last
   visible line) against the file on disk, folded into `--strict`.
+- The project installs as a standalone tool (`uv tool install .`), with package
+  metadata (readme, license, URLs, classifiers) so the wheel is publishable.
 
 ### Fixed
 

@@ -1,7 +1,12 @@
 artifacts/
+dist/
+build/
+*.egg-info/
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
 .mimosa/
 
 # Local-only notes: the Gate 0 brief contains machine-specific paths.

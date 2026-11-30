@@ -56,15 +56,40 @@ duplicated or missing lines.
 
 ## Install
 
+Install it as a standalone tool (recommended):
+
+```bash
+# from a checkout
+uv tool install .
+
+# or straight from the repository (not on PyPI yet)
+uv tool install "longshot-mcp @ git+https://github.com/changjun-zheng/longshot-mcp"
+```
+
+`longshot` then runs from anywhere, with the `capture` and `serve` subcommands.
+
+For development, work inside the repository instead:
+
 ```bash
 git clone https://github.com/changjun-zheng/longshot-mcp.git
 cd longshot-mcp
-uv sync
+uv sync --group dev
+uv run longshot capture samples/Sample.java --out artifacts/check --strict
 ```
 
 `Code.exe` is discovered automatically from `LOCALAPPDATA`, `PROGRAMFILES`, or a
 per-user install on another drive. If it is not found, pass `--code-exe` or set
 `LONGSHOT_CODE_EXE`.
+
+When used as an MCP server, point the client at the installed tool:
+
+```json
+{
+  "mcpServers": {
+    "longshot": { "command": "longshot", "args": ["serve"] }
+  }
+}
+```
 
 ## Usage: CLI
 
@@ -121,7 +146,17 @@ of a path relative to the server's working directory, which is arbitrary for a
 client-launched process. Progress is reported once per captured frame, and
 cancelling the request stops the capture between frames and closes the window.
 
-Client configuration:
+Client configuration (installed as a tool — see [Install](#install)):
+
+```json
+{
+  "mcpServers": {
+    "longshot": { "command": "longshot", "args": ["serve"] }
+  }
+}
+```
+
+Without a tool install, run it from the checkout instead:
 
 ```json
 {
