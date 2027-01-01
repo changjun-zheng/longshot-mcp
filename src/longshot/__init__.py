@@ -18,4 +18,4 @@ __all__ = [
     "search_project",
     "verify_capture_directory",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"
