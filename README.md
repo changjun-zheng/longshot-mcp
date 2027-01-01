@@ -1,7 +1,9 @@
 # longshot-mcp
 
-A Model Context Protocol tool that takes **real-pixel long screenshots of code
-editors** — the whole file, or only the ranges you care about.
+English | [简体中文](README.zh-CN.md)
+
+A Model Context Protocol (MCP) tool that takes **real-pixel long screenshots of
+code editors** — the whole file, or only the ranges you care about.
 
 Current support: **VS Code** (and editors built on the same Electron/Monaco
 stack) on Windows. JetBrains IDEs are not supported yet.
@@ -12,6 +14,7 @@ stack) on Windows. JetBrains IDEs are not supported yet.
 - [Install](#install)
 - [Usage: CLI](#usage-cli)
 - [Usage: MCP](#usage-mcp)
+- [Daily VS Code setup](#daily-vs-code-setup)
 - [Output](#output)
 - [How it works](#how-it-works)
 - [Limitations](#limitations)
@@ -53,12 +56,12 @@ duplicated or missing lines.
   open the file inside its project workspace. The Chat/Agents auxiliary bar stays
   hidden and the Explorer sidebar is collapsed automatically, so project windows
   keep the same full-width editor as single-file captures.
-- **Project search for agents**: `longshot search <project> <query>` (and the
-  `search_project_code` MCP tool) finds literal text across source files while
-  skipping hidden, VCS and build folders, and returns grouped matches with
-  1-based line numbers and context. The MCP `read_project_file` tool returns
-  numbered lines inside the project so an agent can confirm exact method
-  boundaries before choosing the `lines` range to capture.
+- **Project code navigation for agents**: `longshot search <project> <query>`
+  (and the `search_project_code` MCP tool) finds literal text across source
+  files while skipping hidden, VCS and build folders, and returns grouped
+  matches with 1-based line numbers and context. The MCP `read_project_file`
+  tool returns numbered lines inside the project so an agent can confirm exact
+  method boundaries before choosing the `lines` range to capture.
 - **Daily VS Code setup (optional)**: `--use-daily-setup` (MCP
   `use_daily_setup`) auto-detects your daily extensions directory and reads
   only `workbench.colorTheme` and `editor.fontSize` from your `settings.json`
@@ -69,7 +72,8 @@ duplicated or missing lines.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
   and no OS-level synthetic mouse or keyboard input is sent (project mode
-  collapses its own sidebar with a DevTools key event).
+  collapses its own sidebar through the DevTools connection inside the
+  isolated capture window).
 - **Two front ends**: a CLI for humans and an MCP server for agents.
 
 ## Requirements
@@ -93,8 +97,8 @@ uv tool install .
 uv tool install "longshot-mcp @ git+https://github.com/changjun-zheng/longshot-mcp"
 ```
 
-`longshot` then runs from anywhere, with the `capture`, `restitch`, `verify`
-and `serve` subcommands.
+`longshot` then runs from anywhere, with the `capture`, `search`, `restitch`,
+`verify` and `serve` subcommands.
 
 For development, work inside the repository instead:
 
@@ -139,7 +143,7 @@ uv run longshot capture src/main/java/com/example/order/service/OrderService.jav
 uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
   --project . --use-daily-setup --window-size 1400x800 --out artifacts/order-service --strict
 
-# reuse your extension set (theme and language support closer to your daily use)
+# reuse an explicit extension set
 uv run longshot capture samples/Sample.java --extensions-dir "%USERPROFILE%\.vscode\extensions"
 
 # keep the window open for inspection
@@ -195,6 +199,15 @@ Options for `longshot capture`:
 | `--overlap` | `80` | CSS pixels of overlap between frames |
 | `--strict` | off | fail the run when coverage, seams or heights do not verify |
 
+Options for `longshot search`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--file-pattern` | all text files | comma separated glob filter, e.g. `"*.java,*.kt"` or `"**/*Service.java"` |
+| `--max-results` | `50` | maximum matches to return (clamped to 1..200) |
+| `--context` | `2` | lines of context before and after each match (clamped to 0..5) |
+| `--case-sensitive` | off | match case-sensitively |
+
 `--strict` turns the per-run checks into an exit code: a warning about missing
 coverage, a blank frame, an unverified seam or a height drift above 0.5% makes
 the command fail while still writing `proof.png` and `run.json` for inspection.
@@ -220,14 +233,22 @@ default — `ok`, `proof`, `size_px`, covered lines, per-region coverage,
 agent. Pass `include_details=true` to get the per-frame and per-seam records
 inline; the full record is always written to `run.json`. Pass `project_dir` to
 open the file inside a local project workspace; the sidebar is collapsed so the
-editor keeps full width. Agents can call `search_project_code` first to find a
-class or method and its line numbers, `read_project_file` to inspect exact
-method boundaries, then pass those lines to `capture_code_image`. Pass
-`use_daily_setup=true` to reuse the local user's daily extensions and
-theme/font size in the throwaway profile without sharing their account login.
-Every parameter carries a schema description, and the
+editor keeps full width. Pass `use_daily_setup=true` to reuse the local user's
+daily extensions and theme/font size in the throwaway profile without sharing
+their account login. Every parameter carries a schema description, and the
 server publishes a title, description and instructions so clients that show MCP
 servers as deferred tool namespaces (e.g. Codex) can describe them.
+
+A typical agent workflow for a project assignment:
+
+1. `search_project_code(project_dir, query)` to locate the class or method and
+   its line numbers.
+2. `read_project_file(project_dir, file, start_line, end_line)` when exact
+   method boundaries are needed.
+3. `capture_code_image(file, project_dir, lines, strict=true, use_daily_setup=true)`
+   to capture only the selected code ranges from a real VS Code window.
+4. `verify_capture(out_dir)` to audit the saved frames, `proof.png`, layout and
+   verification record offline.
 
 Client configuration (installed as a tool — see [Install](#install)):
 
@@ -261,6 +282,32 @@ Without a tool install, run it from the checkout instead:
 | `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |
 
+## Daily VS Code setup
+
+`--use-daily-setup` (CLI) and `use_daily_setup=true` (MCP) make the capture
+window resemble your daily VS Code without touching your running editor or
+sharing your account session:
+
+- **Extensions**: auto-detects `%USERPROFILE%\.vscode\extensions`. If that
+  directory does not exist, extensions stay disabled and the run notes say so.
+  An explicit `--extensions-dir` / `extensions_dir` overrides detection.
+- **Appearance**: reads only `workbench.colorTheme` and `editor.fontSize`
+  (clamped to 6..72) from `%APPDATA%\Code\User\settings.json`. JSONC comments,
+  block comments and trailing commas are supported. Explicit `--theme`,
+  `--font-size` / `theme`, `font_size` override detected values.
+- **Isolation**: captures still use a throwaway `--user-data-dir`; account
+  login, extension sign-in state, snippets, keybindings and workspace state are
+  not shared.
+- **Stable pixels**: the throwaway profile disables editor hover, git blame
+  hover, code lens, folding, word wrap, inlay hints and scrollbars, so
+  extension popups cannot cover code or contaminate seams during a capture.
+- **Diagnostics**: `run.json` notes record the detected extensions directory
+  and appearance values, and `options` records the resolved `extensions_dir`,
+  `use_daily_setup`, `theme` and `font_size`.
+- **Large fonts**: if your daily font size is large, pass a wider window such
+  as `--window-size 1400x800` / `window_size="1400x800"` so long code lines are
+  not clipped horizontally.
+
 ## Output
 
 ```
@@ -273,7 +320,9 @@ artifacts/longshot/<timestamp>/
 `run.json` records, for every frame, its scroll position, first visible line,
 clip rectangle and a stabilisation delta; for every seam, the geometric overlap,
 the pixel-verified overlap and whether the two agreed. `options.project_dir` is
-set when the capture opened a project folder.
+set when the capture opened a project folder; `options.use_daily_setup`,
+`options.extensions_dir`, `options.theme` and `options.font_size` record the
+resolved daily setup values.
 
 ### Verification
 
@@ -364,7 +413,10 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
   reads theme/font size from your user settings, but account state, snippets,
   keybindings and other settings are still not shared. Large daily font sizes
   may need a wider `--window-size` (e.g. `1400x800`) so long lines are not
-  clipped.
+  clipped, and loading many extensions can increase startup time.
+- **Extension UI is deliberately quiet.** Hover tooltips, git blame popups and
+  editor scrollbars are disabled in the capture profile so they cannot cover
+  code or break seam verification.
 - **Device pixels.** On a 200% display the image is twice the CSS size; the
   ratio is measured per run.
 - **Internal editor DOM.** Selectors such as `.lines-content` and
