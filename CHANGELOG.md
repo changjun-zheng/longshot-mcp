@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
 ### Added
 
 - Daily VS Code setup mode: `--use-daily-setup` (CLI) and `use_daily_setup`
