@@ -12,8 +12,10 @@ import queue
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import Annotated
 
 from mcp.server.mcpserver import Context, MCPServer
+from pydantic import Field
 
 from . import __version__
 from .vscode import (
@@ -23,6 +25,7 @@ from .vscode import (
     VSCodeCapture,
     parse_regions,
     parse_window_size,
+    restitch_directory,
 )
 
 mcp = MCPServer("longshot", version=__version__)
@@ -30,6 +33,25 @@ mcp = MCPServer("longshot", version=__version__)
 # MCP clients start the server from an arbitrary working directory, so captures
 # must not default to a relative path. The CLI keeps its project-local default.
 MCP_OUTPUT_ROOT = Path.home() / ".longshot" / "captures"
+
+# Every capture drives the same throwaway VS Code profile and its own debugging
+# port, so two runs must never overlap: the second waits for the first to close.
+_CAPTURE_LOCK = asyncio.Lock()
+
+
+def _new_output_dir() -> Path:
+    """Create a fresh timestamped capture directory under ``MCP_OUTPUT_ROOT``."""
+    MCP_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    for suffix in range(1, 1000):
+        name = stamp if suffix == 1 else f"{stamp}-{suffix}"
+        candidate = MCP_OUTPUT_ROOT / name
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate.resolve()
+    raise RuntimeError(f"cannot allocate a capture directory under {MCP_OUTPUT_ROOT}")
 
 
 def _capture(options: CaptureOptions) -> dict:
@@ -39,6 +61,32 @@ def _capture(options: CaptureOptions) -> dict:
         "proof": str(result.proof) if result.proof else None,
         "out_dir": str(options.out_dir),
         **result.as_dict(),
+    }
+
+
+def _compact(full: dict) -> dict:
+    """Drop per-frame and seam detail so an agent gets a small, useful result."""
+    verification = full.get("verification") or {}
+    return {
+        "ok": full.get("ok"),
+        "error": full.get("error"),
+        "proof": full.get("proof"),
+        "out_dir": full.get("out_dir"),
+        "frame_count": full.get("frame_count"),
+        "size_px": verification.get("size_px"),
+        "first_line": verification.get("first_line"),
+        "last_line_in_image": verification.get("last_line_in_image"),
+        "regions": verification.get("regions", []),
+        "problems": verification.get("problems", []),
+        "seams_verified": verification.get("seams_verified"),
+        "all_frames_visible_content": verification.get("all_frames_visible_content"),
+        "geometry": full.get("geometry") or {},
+        "notes": full.get("notes", []),
+        "aborted": full.get("aborted", False),
+        "details_omitted": (
+            "per-frame and seam details are saved in run.json; "
+            "pass include_details=true to get them inline"
+        ),
     }
 
 
@@ -68,24 +116,98 @@ async def _run_capture(
         # The client cancelled: tell the capture to stop between frames and
         # let it close its own window; the next call gets a fresh port.
         token.abort()
+        # Hold the capture lock until the worker has actually closed its
+        # window, otherwise the queued call would collide with it.
+        with suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(future), timeout=30)
         raise
 
 
 @mcp.tool()
 async def capture_code_image(
-    file: str,
-    from_line: int = 1,
-    to_line: int | None = None,
-    lines: str | None = None,
-    output_dir: str | None = None,
-    keep_window: bool = False,
-    extensions_dir: str | None = None,
-    theme: str | None = None,
-    font_size: int | None = None,
-    show_line_numbers: bool = True,
-    show_minimap: bool = True,
-    window_size: str | None = None,
-    strict: bool = False,
+    file: Annotated[
+        str, Field(description="Absolute path of the code file to capture.")
+    ],
+    from_line: Annotated[
+        int, Field(description="First line to include (1-based). Ignored when lines is set.")
+    ] = 1,
+    to_line: Annotated[
+        int | None,
+        Field(description="Last line to include; omit to capture to the end of the file."),
+    ] = None,
+    lines: Annotated[
+        str | None,
+        Field(
+            description=(
+                'Several ranges captured into one image, e.g. "10-40,80-120,150-". '
+                "Overrides from_line/to_line; use it to capture only key parts of a file."
+            )
+        ),
+    ] = None,
+    output_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Directory for frames, proof.png and run.json; defaults to "
+                "~/.longshot/captures/<timestamp> so the server can run from any "
+                "working directory."
+            )
+        ),
+    ] = None,
+    keep_window: Annotated[
+        bool, Field(description="Leave the VS Code window open for inspection.")
+    ] = False,
+    extensions_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Reuse an existing extensions directory (e.g. "
+                "C:/Users/<user>/.vscode/extensions) instead of starting without "
+                "extensions; language servers may draw diagnostics unless "
+                "editor.renderValidationDecorations is off (the default profile sets that)."
+            )
+        ),
+    ] = None,
+    theme: Annotated[
+        str | None,
+        Field(description='Colour theme for the capture window, e.g. "Default Light+".'),
+    ] = None,
+    font_size: Annotated[
+        int | None, Field(description="Editor font size in the capture window.")
+    ] = None,
+    show_line_numbers: Annotated[
+        bool, Field(description="Include the line-number gutter.")
+    ] = True,
+    show_minimap: Annotated[
+        bool,
+        Field(
+            description=(
+                "Keep the minimap visible in the window "
+                "(it is cropped out of the image either way)."
+            )
+        ),
+    ] = True,
+    window_size: Annotated[
+        str | None,
+        Field(
+            description=(
+                'Capture window size such as "1400x900"; defaults to 1200x800 so '
+                'image widths are reproducible, "none" lets VS Code decide.'
+            )
+        ),
+    ] = None,
+    strict: Annotated[
+        bool, Field(description="Fail the run when coverage, seams or heights do not verify.")
+    ] = False,
+    include_details: Annotated[
+        bool,
+        Field(
+            description=(
+                "Also return per-frame and per-seam records inline (large); they are "
+                "always saved in run.json."
+            )
+        ),
+    ] = False,
     ctx: Context | None = None,  # injected by the server, not part of the schema
 ) -> dict:
     """Capture a long screenshot of a code file in an isolated VS Code window.
@@ -95,42 +217,22 @@ async def capture_code_image(
     The window is closed afterwards unless ``keep_window`` is true.
 
     Progress is reported per captured frame, and cancelling the request stops the
-    capture between frames (the window is closed either way).
+    capture between frames (the window is closed either way). Calls are
+    serialised because they share one capture profile.
 
-    Args:
-        file: absolute path of the file to capture.
-        from_line: first line to include (1-based).
-        to_line: last line to include; omit to capture to the end of the file.
-        lines: several ranges captured into a single image, e.g.
-            "10-40,80-120,150-". Overrides ``from_line``/``to_line``. Use this
-            to capture only the key parts of a file instead of everything.
-        output_dir: directory for frames, proof.png and run.json; defaults to
-            ~/.longshot/captures/<timestamp> so the server can run from any
-            working directory.
-        keep_window: leave the VS Code window open for inspection.
-        extensions_dir: reuse an existing extensions directory (e.g.
-            "C:/Users/<user>/.vscode/extensions") instead of starting without
-            extensions; language servers may draw diagnostics unless
-            "editor.renderValidationDecorations" is off (the default profile
-            already sets that).
-        theme: colour theme for the capture window, e.g. "Default Light+".
-        font_size: editor font size in the capture window.
-        show_line_numbers: include the line-number gutter.
-        show_minimap: keep the minimap visible in the window (it is cropped out
-            of the image either way).
-        window_size: capture window size such as "1400x900"; defaults to
-            1200x800 so image widths are reproducible, "none" lets VS Code
-            decide.
-        strict: fail the run when coverage, seams or heights do not verify.
-
-    Returns:
-        A summary with the proof path, per-region and per-frame metadata, stitch
-        geometry and verification flags (coverage, black-frame check, seam
-        agreement).
+    Returns a compact summary by default: ``ok``, ``proof`` (the PNG path),
+    ``size_px``, covered lines, per-region coverage, ``problems`` (empty when
+    everything verified), ``seams_verified`` and ``notes``. Pass
+    ``include_details=true`` to also get the per-frame and per-seam records; the
+    full record is always written to ``run.json`` in ``out_dir``.
     """
     target = Path(file).expanduser().resolve()
     if not target.is_file():
         return {"ok": False, "error": f"file not found: {target}"}
+    if from_line < 1:
+        return {"ok": False, "error": "from_line must be at least 1"}
+    if to_line is not None and to_line < from_line:
+        return {"ok": False, "error": f"to_line {to_line} is before from_line {from_line}"}
     regions = None
     if lines:
         try:
@@ -141,16 +243,13 @@ async def capture_code_image(
         parse_window_size(window_size)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    out_dir = Path(output_dir).expanduser().resolve() if output_dir else (
-        MCP_OUTPUT_ROOT / stamp
-    ).resolve()
+    out_dir = Path(output_dir).expanduser().resolve() if output_dir else _new_output_dir()
     token = AbortToken()
     events: queue.SimpleQueue = queue.SimpleQueue()
     options = CaptureOptions(
         file=target,
         out_dir=out_dir,
-        from_line=max(1, int(from_line)),
+        from_line=int(from_line),
         to_line=int(to_line) if to_line else None,
         regions=regions,
         profile_dir=DEFAULT_PROFILE,
@@ -167,27 +266,34 @@ async def capture_code_image(
     )
     if ctx is None:
         # Called outside a request (e.g. from a test): run it synchronously.
-        return _capture(options)
-    return await _run_capture(options, token, events, ctx)
+        full = _capture(options)
+    else:
+        async with _CAPTURE_LOCK:
+            full = await _run_capture(options, token, events, ctx)
+    return full if include_details else _compact(full)
 
 
 @mcp.tool()
-def restitch_capture(out_dir: str) -> dict:
+def restitch_capture(
+    out_dir: Annotated[
+        str,
+        Field(
+            description="Directory containing run.json and frame_XX.png from an earlier capture."
+        ),
+    ],
+) -> dict:
     """Rebuild proof.png from the frames of a previous capture.
 
     Useful when the frames are fine but the stitch settings changed, or when the
     proof needs regenerating without touching the editor again.
 
-    Args:
-        out_dir: directory containing run.json and frame_XX.png files.
-
-    Returns:
-        A summary with the new proof path and geometry.
+    Returns the new proof path and geometry, or ``{"ok": false, "error": ...}``
+    when the directory is not a readable capture.
     """
-    from .vscode import restitch_directory
-
-    directory = Path(out_dir).expanduser().resolve()
-    return restitch_directory(directory)
+    try:
+        return restitch_directory(Path(out_dir).expanduser().resolve())
+    except Exception as exc:  # noqa: BLE001 - report, never crash the session
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 @mcp.tool()

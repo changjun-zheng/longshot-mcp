@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from longshot import server
+
+
+def _full_result(**overrides) -> dict:
+    base = {
+        "ok": True,
+        "proof": "C:/out/proof.png",
+        "out_dir": "C:/out",
+        "frame_count": 6,
+        "frames": [{"path": "frame_00.png"}],
+        "overlaps": [{"seam_verified": True}],
+        "geometry": {"line_height_css": 19.0},
+        "verification": {
+            "size_px": [100, 600],
+            "first_line": 1,
+            "last_line_in_image": 180,
+            "regions": [{"region": 0}],
+            "problems": [],
+            "seams_verified": True,
+            "all_frames_visible_content": True,
+        },
+        "notes": ["proof written"],
+        "error": None,
+        "aborted": False,
+    }
+    return {**base, **overrides}
+
+
+def test_compact_keeps_the_essentials_and_drops_frame_detail() -> None:
+    compact = server._compact(_full_result())
+    assert compact["ok"] is True
+    assert compact["proof"] == "C:/out/proof.png"
+    assert compact["size_px"] == [100, 600]
+    assert compact["last_line_in_image"] == 180
+    assert compact["problems"] == []
+    assert "frames" not in compact
+    assert "overlaps" not in compact
+    assert "run.json" in compact["details_omitted"]
+
+
+def test_compact_surfaces_errors() -> None:
+    compact = server._compact({"ok": False, "error": "boom", "verification": {}})
+    assert compact["ok"] is False
+    assert compact["error"] == "boom"
+    assert compact["problems"] == []
+
+
+def test_new_output_dir_is_unique_even_within_one_second(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(server, "MCP_OUTPUT_ROOT", tmp_path / "captures")
+    first = server._new_output_dir()
+    second = server._new_output_dir()
+    assert first != second
+    assert first.is_dir() and second.is_dir()
+    assert first.parent == (tmp_path / "captures").resolve()
+
+
+def test_restitch_reports_missing_directory_instead_of_raising(tmp_path: Path) -> None:
+    result = server.restitch_capture(str(tmp_path / "nope"))
+    assert result["ok"] is False
+    assert "run.json" in result["error"]
+
+
+def test_restitch_reports_corrupt_run_json(tmp_path: Path) -> None:
+    (tmp_path / "run.json").write_text("{not json", encoding="utf-8")
+    result = server.restitch_capture(str(tmp_path))
+    assert result["ok"] is False
+    assert "JSON" in result["error"]
+
+
+def test_capture_rejects_bad_input_without_launching(tmp_path: Path) -> None:
+    missing = asyncio.run(server.capture_code_image(str(tmp_path / "missing.java")))
+    assert missing["ok"] is False and "file not found" in missing["error"]
+
+    sample = tmp_path / "a.py"
+    sample.write_text("x = 1\n", encoding="utf-8")
+    bad_lines = asyncio.run(server.capture_code_image(str(sample), lines="10-5"))
+    assert bad_lines["ok"] is False and "invalid lines" in bad_lines["error"]
+
+    bad_window = asyncio.run(
+        server.capture_code_image(str(sample), window_size="10x10")
+    )
+    assert bad_window["ok"] is False and "too small" in bad_window["error"]
+
+    bad_range = asyncio.run(
+        server.capture_code_image(str(sample), from_line=5, to_line=2)
+    )
+    assert bad_range["ok"] is False and "before" in bad_range["error"]
+
+
+def test_capture_schema_documents_every_parameter_and_hides_ctx() -> None:
+    tools = asyncio.run(server.mcp.list_tools())
+    capture = next(t for t in tools if t.name == "capture_code_image")
+    schema = (
+        capture.inputSchema if hasattr(capture, "inputSchema") else capture.input_schema
+    )
+    props = schema["properties"]
+    assert "ctx" not in props
+    assert "include_details" in props
+    for name, spec in props.items():
+        assert spec.get("description"), f"{name} has no description"
