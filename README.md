@@ -59,6 +59,13 @@ duplicated or missing lines.
   1-based line numbers and context. The MCP `read_project_file` tool returns
   numbered lines inside the project so an agent can confirm exact method
   boundaries before choosing the `lines` range to capture.
+- **Daily VS Code setup (optional)**: `--use-daily-setup` (MCP
+  `use_daily_setup`) auto-detects your daily extensions directory and reads
+  only `workbench.colorTheme` and `editor.fontSize` from your `settings.json`
+  (JSONC comments and trailing commas supported). Explicit `--extensions-dir`,
+  `--theme` and `--font-size` override detected values. The capture still uses
+  a throwaway profile, so your running editor and account login stay isolated;
+  hover/git-blame popups and scrollbars stay hidden for stable seams.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
   and no OS-level synthetic mouse or keyboard input is sent (project mode
@@ -128,6 +135,10 @@ uv run longshot capture samples/Sample.java --lines "10-45,120-180"
 uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
   --project . --out artifacts/order-service --strict
 
+# reuse your daily VS Code extensions, theme and font size (account stays isolated)
+uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
+  --project . --use-daily-setup --window-size 1400x800 --out artifacts/order-service --strict
+
 # reuse your extension set (theme and language support closer to your daily use)
 uv run longshot capture samples/Sample.java --extensions-dir "%USERPROFILE%\.vscode\extensions"
 
@@ -173,6 +184,7 @@ Options for `longshot capture`:
 | `--port` | first free `9334+` | devtools port |
 | `--code-exe` | auto-detected | path to `Code.exe` |
 | `--extensions-dir` | – | reuse an extensions directory instead of `--disable-extensions` |
+| `--use-daily-setup` | off | auto-detect your daily extensions directory and read theme/font size from your VS Code `settings.json`; explicit options override, account login is not shared |
 | `--keep-window` | off | do not close the window |
 | `--theme` | editor default | colour theme for the capture window, e.g. `"Default Light+"` |
 | `--font-size` | editor default | font size in the capture window |
@@ -210,8 +222,10 @@ inline; the full record is always written to `run.json`. Pass `project_dir` to
 open the file inside a local project workspace; the sidebar is collapsed so the
 editor keeps full width. Agents can call `search_project_code` first to find a
 class or method and its line numbers, `read_project_file` to inspect exact
-method boundaries, then pass those lines to `capture_code_image`. Every
-parameter carries a schema description, and the
+method boundaries, then pass those lines to `capture_code_image`. Pass
+`use_daily_setup=true` to reuse the local user's daily extensions and
+theme/font size in the throwaway profile without sharing their account login.
+Every parameter carries a schema description, and the
 server publishes a title, description and instructions so clients that show MCP
 servers as deferred tool namespaces (e.g. Codex) can describe them.
 
@@ -240,7 +254,7 @@ Without a tool install, run it from the checkout instead:
 
 | Tool | Purpose |
 |---|---|
-| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `project_dir` opens it inside its project workspace; `include_details=true` adds per-frame and per-seam records |
+| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `project_dir` opens it inside its project workspace, `use_daily_setup=true` reuses daily extensions/theme/font size, and `include_details=true` adds per-frame and per-seam records |
 | `search_project_code` | read-only literal search in a project (`query`, optional `file_pattern`, `max_results`, `context_lines`, `case_sensitive`), returning matches grouped by file with 1-based line numbers and context |
 | `read_project_file` | read numbered source lines from a file inside a project (`start_line`, `end_line`, `max_lines` up to 400) so an agent can confirm exact method boundaries before choosing capture ranges |
 | `verify_capture` | audit a saved capture directory (`out_dir`) offline and return `{ok, directory, proof, checks, problems}` |
@@ -311,11 +325,16 @@ instead of raising.
 1. Launch VS Code with `--user-data-dir=<throwaway> --remote-debugging-port=<free>`
    and `--goto <file>:<line>:1`; in project mode the workspace folder is appended
    after `--goto`. The throwaway profile keeps the Chat/Agents auxiliary bar
-   hidden, and the Explorer sidebar is collapsed via a DevTools key event only
-   when it is actually visible.
+   hidden, and the Explorer sidebar is collapsed by clicking VS Code's titlebar
+   toggle (independent of keymap extensions) only when it is actually visible;
+   it is re-checked after resizing and before every frame and fails the run if
+   it cannot be collapsed.
 2. Pin settings in the throwaway profile: smooth scrolling off, sticky scroll
    off, validation decorations off, updates off, plus folding, word wrap, inlay
-   hints and git decorations off so the pixels stay stable.
+   hints, code lens, hover and scrollbars off, and git decorations/blame hover
+   off so the pixels stay stable even when daily extensions are loaded.
+   `--use-daily-setup` reads only the daily theme and font size from the user's
+   `settings.json` and passes their extension directory to VS Code.
 3. Resize the new window to the requested size with Win32 `SetWindowPos`
    (per-monitor DPI aware). VS Code 1.151 removed `window.newWindowWidth` /
    `window.newWindowHeight` and inherits the previous window geometry, so the
@@ -341,7 +360,11 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
   for capture, not to replace an IDE index.
 - **The window uses a throwaway profile.** It has no signed-in account and, by
   default, no extensions. `--extensions-dir` reuses the extensions while keeping
-  the profile isolated; account state is not shared.
+  the profile isolated; `--use-daily-setup` detects the extensions directory and
+  reads theme/font size from your user settings, but account state, snippets,
+  keybindings and other settings are still not shared. Large daily font sizes
+  may need a wider `--window-size` (e.g. `1400x800`) so long lines are not
+  clipped.
 - **Device pixels.** On a 200% display the image is twice the CSS size; the
   ratio is measured per run.
 - **Internal editor DOM.** Selectors such as `.lines-content` and

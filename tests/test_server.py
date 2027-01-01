@@ -114,6 +114,7 @@ def test_capture_schema_documents_every_parameter_and_hides_ctx() -> None:
     assert "ctx" not in props
     assert "include_details" in props
     assert "project_dir" in props
+    assert "use_daily_setup" in props
     for name, spec in props.items():
         assert spec.get("description"), f"{name} has no description"
 
@@ -148,12 +149,14 @@ def test_capture_passes_project_directory_to_options(
         server.capture_code_image(
             str(sample),
             project_dir=str(project),
+            use_daily_setup=True,
             output_dir=str(tmp_path / "out"),
         )
     )
 
     assert result["ok"] is True
     assert seen["options"].project_dir == project.resolve()
+    assert seen["options"].use_daily_setup is True
 
 
 def test_read_project_file_tool_returns_lines_and_documents_schema(

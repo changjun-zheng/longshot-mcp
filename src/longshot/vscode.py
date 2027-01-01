@@ -26,13 +26,14 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from .cdp import CDP, CDPError, capture_png, find_page_target
+from .daily import detect_daily_setup
 from .stitch import stitch_rgb, to_gray
 from .verify import check_content, read_lines
 
@@ -55,6 +56,13 @@ PROFILE_SETTINGS = {
     "editor.occurrencesHighlight": "off",
     "editor.selectionHighlight": False,
     "editor.codeLens": False,
+    # Scrollbar overlays sit inside the captured clip and fade in only while
+    # scrolling, which breaks pixel verification of the last frame seam.
+    "editor.scrollbar.horizontal": "hidden",
+    "editor.scrollbar.vertical": "hidden",
+    # Hover tooltips from extensions (for example git blame popups) follow the
+    # mouse over the editor and end up covering code in the middle of a run.
+    "editor.hover.enabled": False,
     # A folded or wrapped line breaks the line = offset / lineHeight model the
     # capture relies on, and inlay hints / git decorations smuggle extra pixels
     # into lines when extensions are loaded.
@@ -62,6 +70,10 @@ PROFILE_SETTINGS = {
     "editor.wordWrap": "off",
     "editor.inlayHints.enabled": "off",
     "git.decorations.enabled": False,
+    "git.blame.editorDecoration.enabled": False,
+    # VS Code's built-in git hover provider checks only this key (not the
+    # enabled key above), so without it a git blame popup can cover the editor.
+    "git.blame.editorDecoration.disableHover": True,
     "scm.diffDecorations": "none",
     "workbench.startupEditor": "none",
     # VS Code 1.151 opens the Chat/Agents auxiliary bar by default in a
@@ -237,6 +249,27 @@ SIDEBAR_VISIBLE_JS = r"""(() => {
   return rect.width > 4 && rect.height > 4
     && style.display !== 'none' && style.visibility !== 'hidden';
 })()"""
+TOGGLE_SIDEBAR_JS = r"""(() => {
+  const selectors = [
+    '.monaco-workbench .part.titlebar a.action-label.codicon-panel-left',
+    '.monaco-workbench .titlebar a.action-label.codicon-panel-left',
+  ];
+  for (const selector of selectors) {
+    const el = document.querySelector(selector);
+    if (el) { el.click(); return true; }
+  }
+  const candidates = [...document.querySelectorAll('.monaco-workbench a.action-label')];
+  const match = candidates.find(el => {
+    const label = el.getAttribute('aria-label') || '';
+    const cls = String(el.className || '');
+    return cls.includes('codicon-panel-left')
+      || label.includes('Ctrl+B')
+      || /主侧栏|Primary Side Bar/i.test(label);
+  });
+  if (!match) return false;
+  match.click();
+  return true;
+})()"""
 
 
 class CaptureAborted(RuntimeError):
@@ -274,6 +307,8 @@ class CaptureOptions:
     port: int | None = None
     code_exe: str | None = None
     extensions_dir: str | None = None
+    # Reuse daily VS Code extension files and theme/font size; explicit values win.
+    use_daily_setup: bool = False
     keep_window: bool = False
     settle: float = 0.4
     max_frames: int = 200
@@ -1138,23 +1173,26 @@ class VSCodeCapture:
         """Collapse the Explorer sidebar so a project capture keeps full width.
 
         Workspace layout is persisted in the throwaway profile, so the sidebar
-        may already be hidden on later runs; only send the toggle when it is
-        actually visible, otherwise Ctrl+B would open it instead.
+        may already be hidden on later runs; only toggle it when it is actually
+        visible, otherwise Ctrl+B would open it instead. Clicking the titlebar
+        toggle works regardless of the user's keymap extension (for example
+        IntelliJ keybindings rebind Ctrl+B); the key event is only a fallback.
         """
         assert self._cdp is not None
         try:
             if not self._cdp.eval_value(SIDEBAR_VISIBLE_JS):
                 return False
-            for event_type in ("rawKeyDown", "keyUp"):
-                self._cdp.send(
-                    "Input.dispatchKeyEvent",
-                    type=event_type,
-                    modifiers=2,  # Ctrl
-                    key="b",
-                    code="KeyB",
-                    windowsVirtualKeyCode=66,
-                    nativeVirtualKeyCode=66,
-                )
+            if not self._cdp.eval_value(TOGGLE_SIDEBAR_JS):
+                for event_type in ("rawKeyDown", "keyUp"):
+                    self._cdp.send(
+                        "Input.dispatchKeyEvent",
+                        type=event_type,
+                        modifiers=2,  # Ctrl
+                        key="b",
+                        code="KeyB",
+                        windowsVirtualKeyCode=66,
+                        nativeVirtualKeyCode=66,
+                    )
             deadline = time.time() + timeout
             while time.time() < deadline:
                 time.sleep(0.15)
@@ -1162,6 +1200,29 @@ class VSCodeCapture:
                     return True
         except CDPError:
             return False
+        return False
+
+    def _sidebar_visible(self) -> bool:
+        """Return whether the editor's left sidebar is currently visible."""
+        assert self._cdp is not None
+        try:
+            return bool(self._cdp.eval_value(SIDEBAR_VISIBLE_JS))
+        except CDPError:
+            return False
+
+    def _ensure_project_sidebar_hidden(self, note: str) -> bool:
+        """Collapse a visible project sidebar, raising if it stays open.
+
+        Extensions may open the sidebar asynchronously after startup, so this
+        is checked again after resizing and before every frame; a sidebar that
+        cannot be collapsed must fail the run instead of producing a clipped
+        screenshot.
+        """
+        if self._hide_project_sidebar():
+            self.result.notes.append(note)
+            return True
+        if self._sidebar_visible():
+            raise RuntimeError("project sidebar is visible and could not be collapsed")
         return False
 
     def _wait_viewport_stable(self, timeout: float = 5.0) -> dict:
@@ -1281,6 +1342,10 @@ class VSCodeCapture:
 
         while len(frames) < opts.max_frames:
             self._check_abort()
+            if opts.project_dir is not None and self._ensure_project_sidebar_hidden(
+                f"region {region}: project sidebar hidden during capture"
+            ):
+                self._wait_viewport_stable()
             before = self._cdp.call(PROBE_FN)
             # Notifications can pop up mid-run (e.g. "extensions disabled"),
             # so re-hide fixed overlays before every frame.
@@ -1350,6 +1415,20 @@ class VSCodeCapture:
 
     def run(self) -> CaptureResult:
         opts = self.options
+        if opts.use_daily_setup:
+            daily = detect_daily_setup(
+                extensions_dir=opts.extensions_dir,
+                theme=opts.theme,
+                font_size=opts.font_size,
+            )
+            opts = replace(
+                opts,
+                extensions_dir=daily["extensions_dir"],
+                theme=daily["theme"],
+                font_size=daily["font_size"],
+            )
+            self.options = opts
+            self.result.notes.extend(daily["notes"])
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         opts.profile_dir.mkdir(parents=True, exist_ok=True)
         overrides = settings_overrides(opts)
@@ -1377,8 +1456,7 @@ class VSCodeCapture:
             probe = self._cdp.call(PROBE_FN)
             if opts.project_dir is not None:
                 self.result.notes.append(f"project folder: {opts.project_dir}")
-                if self._hide_project_sidebar():
-                    self.result.notes.append("project sidebar hidden for capture")
+                if self._ensure_project_sidebar_hidden("project sidebar hidden for capture"):
                     probe = self._wait_viewport_stable()
             size = parse_window_size(opts.window_size)
             if size is not None:
@@ -1393,6 +1471,10 @@ class VSCodeCapture:
                     probe = self._wait_viewport_stable()
                 else:
                     self.result.notes.append(f"window size not applied: {report['reason']}")
+            if opts.project_dir is not None and self._ensure_project_sidebar_hidden(
+                "project sidebar hidden after layout settled"
+            ):
+                probe = self._wait_viewport_stable()
             viewport = probe.get("viewport") or {}
             if viewport:
                 self.result.geometry["viewport_css"] = [
@@ -1532,6 +1614,9 @@ class VSCodeCapture:
                     "port": port,
                     "profile_dir": str(opts.profile_dir),
                     "extensions_dir": opts.extensions_dir,
+                    "use_daily_setup": opts.use_daily_setup,
+                    "theme": opts.theme,
+                    "font_size": opts.font_size,
                 },
                 **self.result.as_dict(),
             }

@@ -62,6 +62,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         port=args.port,
         code_exe=args.code_exe,
         extensions_dir=args.extensions_dir,
+        use_daily_setup=args.use_daily_setup,
         keep_window=args.keep_window,
         settle=args.settle,
         max_frames=args.max_frames,
@@ -167,6 +168,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="reuse an extensions directory instead of --disable-extensions "
         "(e.g. %%USERPROFILE%%\\.vscode\\extensions)",
+    )
+    capture.add_argument(
+        "--use-daily-setup",
+        action="store_true",
+        help="auto-detect your daily VS Code extensions directory and read your "
+        "theme/font size from settings.json while keeping the isolated throwaway "
+        "profile (account login is not shared; explicit options override)",
     )
     capture.add_argument("--keep-window", action="store_true", help="leave the window open")
     capture.add_argument(

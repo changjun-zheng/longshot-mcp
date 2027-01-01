@@ -44,7 +44,10 @@ mcp = MCPServer(
         "lines to capture only the key code. "
         "Use capture_code_image to make a screenshot (strict=true "
         "fails the run when coverage or seams do not verify); pass project_dir to open "
-        "a local project folder as the workspace around the file. It returns the proof "
+        "a local project folder as the workspace around the file. Pass use_daily_setup=true "
+        "to reuse the local user's daily VS Code extension directory and theme/font size "
+        "from settings.json while still capturing in an isolated throwaway profile "
+        "(account login is not shared). It returns the proof "
         "PNG path, covered lines, geometry and a problems list. Use restitch_capture "
         "to rebuild proof.png from an existing capture directory without reopening "
         "the editor, and verify_capture to audit a saved capture directory offline "
@@ -206,6 +209,17 @@ async def capture_code_image(
         str | None,
         Field(description='Colour theme for the capture window, e.g. "Default Light+".'),
     ] = None,
+    use_daily_setup: Annotated[
+        bool,
+        Field(
+            description=(
+                "Reuse the local user's daily VS Code extensions directory and read "
+                "theme/font size from their settings.json while keeping the isolated "
+                "throwaway profile (account/login state is not shared). Explicit "
+                "extensions_dir, theme and font_size override detected values."
+            )
+        ),
+    ] = False,
     font_size: Annotated[
         int | None, Field(description="Editor font size in the capture window.")
     ] = None,
@@ -260,7 +274,9 @@ async def capture_code_image(
     ``include_details=true`` to also get the per-frame and per-seam records; the
     full record is always written to ``run.json`` in ``out_dir``. Pass
     ``project_dir`` to open the file inside its project workspace with the
-    sidebar collapsed so the editor keeps full width.
+    sidebar collapsed so the editor keeps full width, and ``use_daily_setup`` to
+    reuse the local user's extensions and theme/font size in the throwaway
+    profile without sharing their account login.
     """
     target = Path(file).expanduser().resolve()
     if not target.is_file():
@@ -296,6 +312,7 @@ async def capture_code_image(
         project_dir=project_path,
         profile_dir=DEFAULT_PROFILE,
         extensions_dir=extensions_dir,
+        use_daily_setup=bool(use_daily_setup),
         keep_window=bool(keep_window),
         theme=theme,
         font_size=int(font_size) if font_size else None,

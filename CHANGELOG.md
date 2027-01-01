@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Daily VS Code setup mode: `--use-daily-setup` (CLI) and `use_daily_setup`
+  (MCP `capture_code_image`) auto-detect the user's extensions directory and
+  read only `workbench.colorTheme` and `editor.fontSize` from their JSONC
+  `settings.json` (explicit `extensions_dir`, `theme` and `font_size` win),
+  while captures remain in an isolated throwaway profile with no account
+  sharing. The throwaway profile also disables hover, git blame hover and
+  editor scrollbars so extension UI cannot cover code or contaminate seams
+  (`src/longshot/daily.py`, `tests/test_daily.py`, `tests/test_cli.py`,
+  `tests/test_server.py`).
+
+### Fixed
+
+- Project mode collapses the Explorer sidebar by clicking VS Code's titlebar
+  toggle instead of relying on Ctrl+B, which keymap extensions (IntelliJ
+  keybindings) rebind; the sidebar is re-checked after resizing and before every
+  frame, and a sidebar that cannot be collapsed fails the run instead of
+  producing a clipped screenshot (`tests/test_project_mode.py`).
+
 ## [0.4.0] - 2027-01-01
 
 ### Added

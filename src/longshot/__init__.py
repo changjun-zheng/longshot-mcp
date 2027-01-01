@@ -1,5 +1,6 @@
 """longshot: long screenshots of code editors, exposed as an MCP tool."""
 
+from .daily import detect_daily_setup
 from .project import read_project_lines, search_project
 from .vscode import (
     CaptureOptions,
@@ -13,6 +14,7 @@ __all__ = [
     "CaptureOptions",
     "CaptureResult",
     "VSCodeCapture",
+    "detect_daily_setup",
     "restitch_directory",
     "read_project_lines",
     "search_project",

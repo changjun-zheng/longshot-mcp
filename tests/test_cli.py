@@ -58,6 +58,13 @@ def test_capture_parser_reads_project_option(tmp_path: Path) -> None:
     assert args.project == str(project)
 
 
+def test_capture_parser_reads_daily_setup_flag() -> None:
+    default = cli.build_parser().parse_args(["capture", "A.java"])
+    assert default.use_daily_setup is False
+    enabled = cli.build_parser().parse_args(["capture", "A.java", "--use-daily-setup"])
+    assert enabled.use_daily_setup is True
+
+
 def test_capture_rejects_missing_project_directory(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -106,6 +113,7 @@ def test_capture_passes_project_directory_to_options(
             str(sample),
             "--project",
             str(project),
+            "--use-daily-setup",
             "--out",
             str(tmp_path / "out"),
         ]
@@ -115,6 +123,7 @@ def test_capture_passes_project_directory_to_options(
     assert code == 0
     assert payload["ok"] is True
     assert seen["options"].project_dir == project.resolve()
+    assert seen["options"].use_daily_setup is True
 
 
 def test_restitch_command_rebuilds_a_capture(

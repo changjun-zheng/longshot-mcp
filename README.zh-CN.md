@@ -22,6 +22,10 @@ uv run longshot capture samples/Sample.java --lines "10-45,120-180"
 # 在项目工作区中打开并截图（自动收起侧边栏，保持编辑器全宽）
 uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
   --project . --out artifacts/order-service --strict
+
+# 复用日常 VS Code 的插件目录和主题/字号（独立 profile，不共享账号登录）
+uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
+  --project . --use-daily-setup --window-size 1400x800 --out artifacts/order-service --strict
 ```
 
 离线命令不需要启动 VS Code，stdout 输出 JSON，`ok` 为 true 时退出码 0，否则 1：
@@ -68,7 +72,10 @@ uv run longshot serve
   `problems`、`seams_verified`、`notes`；传 `include_details=true` 才附带逐帧与
   接缝明细，完整记录始终写入 `run.json`。传 `project_dir`（CLI 为 `--project`）
   会在对应项目工作区中打开文件，自动隐藏右侧辅助栏并收起资源管理器侧边栏，保持
-  编辑器全宽；`run.json` 的 `options.project_dir` 会记录该目录。
+  编辑器全宽；传 `use_daily_setup=true`（CLI 为 `--use-daily-setup`）会自动探测
+  日常 VS Code 插件目录，并从用户 `settings.json` 只读取 `workbench.colorTheme`
+  和 `editor.fontSize`（支持 JSONC 注释/尾逗号），显式参数优先；仍使用临时
+  profile，不共享账号登录。`run.json` 的 `options.project_dir` 会记录项目目录。
 - 每次采集会独占采集窗口，并发调用自动排队；默认输出目录
   `~/.longshot/captures/<timestamp>` 自动去重。
 - `restitch_capture` 仅凭 `run.json` 与帧文件按区间重建 `proof.png`（与原图逐像素
