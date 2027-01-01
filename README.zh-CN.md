@@ -40,13 +40,34 @@ uv run longshot serve
 工具：`capture_code_image`（支持 `lines="10-40,80-120"`）、`restitch_capture`、
 `capture_environment`。
 
+- `capture_code_image` 默认返回精简摘要：`ok`、`proof`、`size_px`、覆盖到的行号、
+  每段覆盖情况（`coverage_complete` / `covered_to_line` / `stop_reason`）、
+  `problems`、`seams_verified`、`notes`；传 `include_details=true` 才附带逐帧与
+  接缝明细，完整记录始终写入 `run.json`。
+- 每次采集会独占采集窗口，并发调用自动排队；默认输出目录
+  `~/.longshot/captures/<timestamp>` 自动去重。
+- `restitch_capture` 仅凭 `run.json` 与帧文件按区间重建 `proof.png`（与原图逐像素
+  一致）；目录不可读时返回 `{"ok": false, "error": ...}` 而不抛异常。
+- 每个工具参数都在 schema 里带说明，服务器还发布了标题、简介与 instructions，
+  便于 Codex 等把 MCP 服务器显示为延迟工具命名空间的客户端描述它。
+
 ## 输出
 
 输出目录包含 `frame_XX.png`、`proof.png`（RGB 拼接图）与 `run.json`
 （每帧位置、每处接缝的重叠与校验结果）。
 
+校验字段：`regions[]`（每段的起止行、帧数、尺寸、高度偏差、`coverage_complete`、
+`covered_to_line`、`stop_reason`）、`all_frames_visible_content`、
+`seams_verified`、`content.line_numbers_continuous`、`content.text_matches` 与
+`problems[]`（所有失败项的汇总，`--strict` 时非空即失败）。
+
+窗口尺寸：`--window-size` 默认 `1200x800`，启动后用 Win32 `SetWindowPos`（按显示器
+DPI 换算）调整窗口本身，而不是依赖 VS Code 已移除的 `window.newWindowWidth/Height`
+设置；`none` 交给 VS Code 决定。`run.json` 记录请求尺寸、实际尺寸与视口尺寸。
+
 ## 已知限制
 
+- 依赖编辑器内部 DOM 选择器，VS Code 升级可能失效（已在 VS Code 1.148 与 1.151 验证）。
 - 只能向下滚动：采集从起始行开始，已经滚过头的窗口无法回退。
 - 使用独立临时 profile：默认无账户、无插件；需要日常外观可加
   `--extensions-dir "%USERPROFILE%\.vscode\extensions"`（账户状态仍不共享）。

@@ -38,8 +38,13 @@ duplicated or missing lines.
 - **Deterministic stitching**: the overlap between frames is derived from the
   editor's own scroll geometry and confirmed by pixel comparison; seams are cut
   on blank rows so no glyph is split.
-- **Verification built in**: every run reports coverage, a black-frame check and
-  per-seam confirmation in `run.json`.
+- **Verification built in**: every run reports per-region coverage
+  (`coverage_complete`, `covered_to_line`, `stop_reason`), a black-frame check and
+  per-seam confirmation in `run.json`; `problems[]` lists everything a strict run
+  would fail on.
+- **Deterministic window size**: the capture window is resized through Win32
+  `SetWindowPos` before the first frame, so image widths stay the same across
+  runs even on VS Code builds that dropped the old window-size settings.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
   and no synthetic mouse or keyboard input is sent.
@@ -50,7 +55,7 @@ duplicated or missing lines.
 | | |
 |---|---|
 | OS | Windows 10/11 (developed and tested on 10.0.26200) |
-| Editor | VS Code 1.148 (validated; older/newer versions may need selector updates) |
+| Editor | VS Code 1.148 and 1.151 (validated; other versions may need selector updates) |
 | Python | 3.11+ |
 | Tooling | [uv](https://docs.astral.sh/uv/) |
 
@@ -124,7 +129,7 @@ uv run longshot capture samples/Sample.java --keep-window
 | `--font-size` | editor default | font size in the capture window |
 | `--line-numbers` / `--no-line-numbers` | on | keep the line-number gutter in the image |
 | `--minimap` / `--no-minimap` | on | whether the window shows a minimap (it is cropped out either way) |
-| `--window-size` | `1200x800` | capture window size for reproducible image widths; `none` lets VS Code decide |
+| `--window-size` | `1200x800` | capture window size for reproducible image widths (resized with Win32 `SetWindowPos`, DPI aware); `none` lets VS Code decide |
 | `--settle` | `0.4` | seconds to wait before each frame |
 | `--overlap` | `80` | CSS pixels of overlap between frames |
 | `--strict` | off | fail the run when coverage, seams or heights do not verify |
@@ -143,8 +148,19 @@ uv run longshot serve
 
 Captures taken through MCP default to `~/.longshot/captures/<timestamp>` instead
 of a path relative to the server's working directory, which is arbitrary for a
-client-launched process. Progress is reported once per captured frame, and
+client-launched process; the directory name stays unique even if two calls land
+in the same second. Progress is reported once per captured frame, and
 cancelling the request stops the capture between frames and closes the window.
+
+Calls are serialised (they share one capture profile), so a second capture waits
+for the first window to close. `capture_code_image` returns a compact summary by
+default — `ok`, `proof`, `size_px`, covered lines, per-region coverage,
+`problems`, `seams_verified`, `notes` — which is a few hundred tokens for an
+agent. Pass `include_details=true` to get the per-frame and per-seam records
+inline; the full record is always written to `run.json`. Every parameter carries
+a schema description, and the server publishes a title, description and
+instructions so clients that show MCP servers as deferred tool namespaces (e.g.
+Codex) can describe them.
 
 Client configuration (installed as a tool — see [Install](#install)):
 
@@ -171,8 +187,8 @@ Without a tool install, run it from the checkout instead:
 
 | Tool | Purpose |
 |---|---|
-| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification |
-| `restitch_capture` | rebuild `proof.png` from the frames of an earlier run |
+| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `include_details=true` adds per-frame and per-seam records |
+| `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |
 
 ## Output
@@ -194,12 +210,19 @@ Every run reports what it checked in `run.json` under `verification`:
 
 | Field | Meaning |
 |---|---|
-| `regions[]` | per range: first/last line, frames, size, height deviation (0.5% or more is a problem) |
+| `regions[]` | per range: `from_line`, `to_line`, `frames`, `size_px`, `height_deviation_pct`, `coverage_complete`, `covered_to_line`, `stop_reason` (0.5% height deviation or more is a problem) |
 | `all_frames_visible_content` | no blank/black frame |
 | `seams_verified` | every seam aligns within anti-aliasing noise (≈0.05 dark, ≈0.5 light themes) |
 | `content.line_numbers_continuous` | each frame's line number agrees with its scroll position (catches a skipped or duplicated viewport) |
 | `content.text_matches` | the first visible line of every frame, and the last visible line of the final frame, equal the lines in the file on disk |
 | `problems[]` | everything that failed; `--strict` turns a non-empty list into a failing exit code while still writing `proof.png` and `run.json` |
+
+`stop_reason` explains why a region's capture loop ended: `covered` (requested
+lines reached), `bottom` (end of the file), `max_frames`, `scroll_failed`,
+`no_movement` or `target_reached`. `coverage_complete` is false when the loop
+stopped before `to_line` or the end of the file, and `covered_to_line` is the
+last line the crop actually contains — so a request past the end of the file
+shows up as `coverage stopped at line N < requested M` in `problems[]`.
 
 The text comparison ignores leading/trailing whitespace, because the editor draws
 indentation as non-breaking spaces; it compares the first 300 characters, which
@@ -210,13 +233,20 @@ is enough to catch a wrong or shifted line.
 1. Launch VS Code with `--user-data-dir=<throwaway> --remote-debugging-port=<free>`
    and `--goto <file>:<line>:1`.
 2. Pin settings in the throwaway profile: smooth scrolling off, sticky scroll
-   off, validation decorations off, updates off.
-3. Scroll by assigning `scrollTop` through `Runtime.callFunctionOn`, then capture
+   off, validation decorations off, updates off, plus folding, word wrap, inlay
+   hints and git decorations off so the pixels stay stable.
+3. Resize the new window to the requested size with Win32 `SetWindowPos`
+   (per-monitor DPI aware). VS Code 1.151 removed `window.newWindowWidth` /
+   `window.newWindowHeight` and inherits the previous window geometry, so the
+   size has to be applied to the window itself; `run.json` records the requested
+   size, the actual outer size and the resulting viewport.
+4. Scroll by assigning `scrollTop` through `Runtime.callFunctionOn`, then capture
    the editor area with `Page.captureScreenshot`.
-4. Reconstruct the overlap from the editor's own geometry (`.lines-content`
+5. Reconstruct the overlap from the editor's own geometry (`.lines-content`
    offset, cross-checked against the gutter's line numbers), verify it against
-   the pixels, and stitch RGB frames.
-5. Close only the window created for this run, matched by its `--user-data-dir`.
+   the pixels, and stitch RGB frames. `restitch_capture` repeats this step from
+   `run.json` and the saved frames alone.
+6. Close only the window created for this run, matched by its `--user-data-dir`.
 
 The reasoning behind these choices, including the editor bugs that made them
 necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md).
@@ -235,7 +265,10 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
   gutter-based fallback exists but has not been exercised on newer builds.
 - **One monitor per run.** Moving the window to a display with a different scale
   changes the viewport size mid-run.
-- Occluded windows capture correctly; minimized windows have not been tested.
+- **Window resizing is Win32-specific.** `--window-size` resizes the launched
+  window with `SetWindowPos`, so it needs an interactive desktop session;
+  `--window-size none` skips the resize and lets VS Code pick the size.
+- **Occluded windows capture correctly; minimized windows have not been tested.**
 
 ## Roadmap
 

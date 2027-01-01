@@ -6,16 +6,35 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- MCP captures default to `~/.longshot/captures/<timestamp>`; the previous
-  relative default depended on the client's working directory.
-- The capture window now defaults to a fixed 1200x800, so two runs over the same
-  file produce the same image width. `--window-size none` restores "let VS Code
-  decide".
+## [0.2.0] - 2027-01-01
 
 ### Added
 
+- `restitch_capture` / `restitch_directory` rebuild `proof.png` from `run.json`
+  region by region and reproduce the original image pixel for pixel, including
+  multi-range captures and ranges that fit in a single frame
+  (`tests/test_restitch.py`).
+- Per-region coverage reporting: `verification.regions[]` carries
+  `coverage_complete`, `covered_to_line` and `stop_reason` (`covered`,
+  `bottom`, `max_frames`, `scroll_failed`, `no_movement`, `target_reached`),
+  and `verification.problems[]` collects every failure a strict run cares
+  about (missing coverage, bad line numbers, text mismatch, blank frame,
+  unverified seam, height drift above 0.5%).
+- `--window-size` is applied by resizing the capture window through Win32
+  `SetWindowPos` (per-monitor DPI aware); `run.json` records
+  `window_requested_css`, `window_actual_css` and `viewport_css`. The capture
+  profile also pins folding, word wrap, inlay hints and git decorations off.
+- MCP: `capture_code_image` returns a compact summary by default and takes
+  `include_details=true` for the per-frame and per-seam records; every
+  parameter has a schema description; the server publishes a title,
+  description and instructions (used by clients such as Codex to describe
+  deferred tool namespaces); captures are serialised with a lock; default
+  output directories stay unique within one second; `restitch_capture`
+  returns `{"ok": false, "error": ...}` instead of raising
+  (`tests/test_server.py`).
+- CLI argument checks: invalid `--lines` specifications, `--from-line` below 1,
+  `--to-line` before `--from-line` and bad `--window-size` values exit with
+  code 2 before a window is opened.
 - `scripts/pii_scan.py`: scans tracked files for phone numbers, ID numbers,
   private IPv4 addresses and local user paths, ignoring hash-like digit runs in
   lockfiles. A line can opt out with `privacy:allow`.
@@ -28,8 +47,31 @@ All notable changes to this project are documented here. The format follows
 - The project installs as a standalone tool (`uv tool install .`), with package
   metadata (readme, license, URLs, classifiers) so the wheel is publishable.
 
+### Changed
+
+- MCP captures default to `~/.longshot/captures/<timestamp>`; the previous
+  relative default depended on the client's working directory.
+- The capture window now defaults to a fixed 1200x800, so two runs over the same
+  file produce the same image width. `--window-size none` restores "let VS Code
+  decide".
+
 ### Fixed
 
+- `restitch_capture` crashed with `KeyError: 'client_height'` because the
+  height lives on `geometry`, not on the frames, and it stitched all frames of
+  a multi-range capture into one sequence. It now reads
+  `geometry.client_height_css` and rebuilds each region from absolute frame
+  positions.
+- `--window-size` was ignored, and widths drifted between runs, because
+  VS Code 1.151 removed the `window.newWindowWidth` / `window.newWindowHeight`
+  settings and inherits the last window geometry; the window is now resized
+  after launch.
+- A window opened with `--goto <line>` reported a `content_height_css` that was
+  too small (the overflow guard's scroll height shrinks with the scroll
+  offset), which truncated open-ended ranges starting past line 1 and made
+  restitch crop single-frame ranges starting past line 1 at the wrong rows.
+- `--from-line 50 --lines "10-40,80-100"` aborted with "past the requested
+  start"; the window now opens at the first requested region's start line.
 - Line numbers were read from the gutter, which VS Code 1.148 paints on a
   canvas, so frame bookkeeping silently lost them. They are now derived from the
   rendered line offsets and also work with `--no-line-numbers`.
