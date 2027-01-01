@@ -113,8 +113,47 @@ def test_capture_schema_documents_every_parameter_and_hides_ctx() -> None:
     props = schema["properties"]
     assert "ctx" not in props
     assert "include_details" in props
+    assert "project_dir" in props
     for name, spec in props.items():
         assert spec.get("description"), f"{name} has no description"
+
+
+def test_capture_rejects_missing_project_directory(tmp_path: Path) -> None:
+    sample = tmp_path / "a.py"
+    sample.write_text("x = 1\n", encoding="utf-8")
+
+    result = asyncio.run(
+        server.capture_code_image(str(sample), project_dir=str(tmp_path / "nope"))
+    )
+
+    assert result["ok"] is False
+    assert "project directory" in result["error"]
+
+
+def test_capture_passes_project_directory_to_options(
+    tmp_path: Path, monkeypatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    sample = tmp_path / "a.py"
+    sample.write_text("x = 1\n", encoding="utf-8")
+    seen: dict = {}
+
+    def fake_capture(options) -> dict:
+        seen["options"] = options
+        return _full_result()
+
+    monkeypatch.setattr(server, "_capture", fake_capture)
+    result = asyncio.run(
+        server.capture_code_image(
+            str(sample),
+            project_dir=str(project),
+            output_dir=str(tmp_path / "out"),
+        )
+    )
+
+    assert result["ok"] is True
+    assert seen["options"].project_dir == project.resolve()
 
 
 def test_verify_capture_reports_missing_directory_instead_of_raising(

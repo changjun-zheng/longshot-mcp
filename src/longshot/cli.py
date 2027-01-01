@@ -43,6 +43,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    project_dir = None
+    if args.project:
+        project_dir = Path(args.project).resolve()
+        if not project_dir.is_dir():
+            print(f"--project directory not found: {project_dir}", file=sys.stderr)
+            return 2
     window_size = args.window_size
     options = CaptureOptions(
         file=Path(args.file).resolve(),
@@ -50,6 +56,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         from_line=args.from_line,
         to_line=args.to_line,
         regions=regions,
+        project_dir=project_dir,
         profile_dir=Path(args.profile).resolve() if args.profile else DEFAULT_PROFILE,
         port=args.port,
         code_exe=args.code_exe,
@@ -127,6 +134,12 @@ def build_parser() -> argparse.ArgumentParser:
         "(overrides --from-line/--to-line)",
     )
     capture.add_argument("--out", help="output directory (default: artifacts/longshot/<timestamp>)")
+    capture.add_argument(
+        "--project",
+        default=None,
+        help="project folder to open as the VS Code workspace around the file "
+        "(the editor sidebar is collapsed automatically)",
+    )
     capture.add_argument("--profile", help=f"VS Code profile dir (default: {DEFAULT_PROFILE})")
     capture.add_argument(
         "--port", type=int, default=None, help="devtools port (default: first free 9334+)"

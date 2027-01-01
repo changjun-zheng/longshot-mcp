@@ -64,6 +64,10 @@ PROFILE_SETTINGS = {
     "git.decorations.enabled": False,
     "scm.diffDecorations": "none",
     "workbench.startupEditor": "none",
+    # VS Code 1.151 opens the Chat/Agents auxiliary bar by default in a
+    # workspace, which shrinks the editor from ~1000 to ~530 CSS px. Hide it so
+    # long code lines are not clipped in project captures.
+    "workbench.secondarySideBar.defaultVisibility": "hidden",
     "security.workspace.trust.enabled": False,
     # Never let this profile start an update: a pending installer holds the
     # vscode-updating mutex and refuses to launch new windows.
@@ -225,6 +229,14 @@ window.__longshot = (() => {
 PROBE_FN = "function () { return this.probe(); }"
 SCROLL_FN = "async function (v) { return await this.scrollStep(v); }"
 HIDE_FN = "function () { return this.hideOverlays(); }"
+SIDEBAR_VISIBLE_JS = r"""(() => {
+  const el = document.querySelector('.monaco-workbench .part.sidebar');
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return rect.width > 4 && rect.height > 4
+    && style.display !== 'none' && style.visibility !== 'hidden';
+})()"""
 
 
 class CaptureAborted(RuntimeError):
@@ -256,6 +268,8 @@ class CaptureOptions:
     from_line: int = 1
     to_line: int | None = None
     regions: list[tuple[int, int | None]] | None = None
+    # Optional project folder opened as the VS Code workspace around the file.
+    project_dir: Path | None = None
     profile_dir: Path = DEFAULT_PROFILE
     port: int | None = None
     code_exe: str | None = None
@@ -1080,6 +1094,10 @@ class VSCodeCapture:
         else:
             args.append("--disable-extensions")
         args += ["--goto", f"{opts.file}:{goto_line}:1"]
+        if opts.project_dir is not None:
+            # VS Code 1.151 opens the workspace folder and the --goto file in
+            # the same new window in this argument order (verified on 1.151.1).
+            args.append(str(opts.project_dir))
         self.result.notes.append("launch: " + " ".join(args[1:]))
         self._proc = subprocess.Popen(  # noqa: S603 - fixed executable, list args
             args,
@@ -1115,6 +1133,36 @@ class VSCodeCapture:
             ):
                 return last
         raise TimeoutError(f"editor did not become ready: {last}")
+
+    def _hide_project_sidebar(self, timeout: float = 3.0) -> bool:
+        """Collapse the Explorer sidebar so a project capture keeps full width.
+
+        Workspace layout is persisted in the throwaway profile, so the sidebar
+        may already be hidden on later runs; only send the toggle when it is
+        actually visible, otherwise Ctrl+B would open it instead.
+        """
+        assert self._cdp is not None
+        try:
+            if not self._cdp.eval_value(SIDEBAR_VISIBLE_JS):
+                return False
+            for event_type in ("rawKeyDown", "keyUp"):
+                self._cdp.send(
+                    "Input.dispatchKeyEvent",
+                    type=event_type,
+                    modifiers=2,  # Ctrl
+                    key="b",
+                    code="KeyB",
+                    windowsVirtualKeyCode=66,
+                    nativeVirtualKeyCode=66,
+                )
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                time.sleep(0.15)
+                if not self._cdp.eval_value(SIDEBAR_VISIBLE_JS):
+                    return True
+        except CDPError:
+            return False
+        return False
 
     def _wait_viewport_stable(self, timeout: float = 5.0) -> dict:
         """Wait for the editor to finish re-laying out after a window resize."""
@@ -1312,6 +1360,8 @@ class VSCodeCapture:
             )
         if not opts.file.is_file():
             raise FileNotFoundError(f"file not found: {opts.file}")
+        if opts.project_dir is not None and not Path(opts.project_dir).is_dir():
+            raise NotADirectoryError(f"project directory not found: {opts.project_dir}")
 
         regions = opts.regions or [(opts.from_line, opts.to_line)]
         self._check_abort()
@@ -1325,6 +1375,11 @@ class VSCodeCapture:
             assert self._cdp is not None
             self.result.notes.append(f"fixed overlays hidden: {self._cdp.call(HIDE_FN)}")
             probe = self._cdp.call(PROBE_FN)
+            if opts.project_dir is not None:
+                self.result.notes.append(f"project folder: {opts.project_dir}")
+                if self._hide_project_sidebar():
+                    self.result.notes.append("project sidebar hidden for capture")
+                    probe = self._wait_viewport_stable()
             size = parse_window_size(opts.window_size)
             if size is not None:
                 report = resize_window(opts.profile_dir, *size)
@@ -1470,6 +1525,7 @@ class VSCodeCapture:
             payload = {
                 "options": {
                     "file": str(opts.file),
+                    "project_dir": str(opts.project_dir) if opts.project_dir else None,
                     "from_line": opts.from_line,
                     "to_line": opts.to_line,
                     "regions": [[start, end] for start, end in regions],

@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Project-aware capture: `--project <dir>` (CLI) and `project_dir` (MCP
+  `capture_code_image`) open the file inside its project workspace. The
+  throwaway profile hides VS Code's secondary (Chat/Agents) sidebar, and the
+  Explorer sidebar is collapsed with a CDP key event only when it is visible,
+  so project windows keep the same editor width as single-file captures;
+  `run.json` records `options.project_dir` (`tests/test_cli.py`,
+  `tests/test_server.py`).
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

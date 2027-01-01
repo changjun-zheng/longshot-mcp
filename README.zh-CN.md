@@ -18,6 +18,10 @@ uv run longshot capture samples/Sample.java --from-line 50 --to-line 120
 
 # 只要关键几段，拼成一张图
 uv run longshot capture samples/Sample.java --lines "10-45,120-180"
+
+# 在项目工作区中打开并截图（自动收起侧边栏，保持编辑器全宽）
+uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
+  --project . --out artifacts/order-service --strict
 ```
 
 离线命令不需要启动 VS Code，stdout 输出 JSON，`ok` 为 true 时退出码 0，否则 1：
@@ -58,7 +62,9 @@ uv run longshot serve
 - `capture_code_image` 默认返回精简摘要：`ok`、`proof`、`size_px`、覆盖到的行号、
   每段覆盖情况（`coverage_complete` / `covered_to_line` / `stop_reason`）、
   `problems`、`seams_verified`、`notes`；传 `include_details=true` 才附带逐帧与
-  接缝明细，完整记录始终写入 `run.json`。
+  接缝明细，完整记录始终写入 `run.json`。传 `project_dir`（CLI 为 `--project`）
+  会在对应项目工作区中打开文件，自动隐藏右侧辅助栏并收起资源管理器侧边栏，保持
+  编辑器全宽；`run.json` 的 `options.project_dir` 会记录该目录。
 - 每次采集会独占采集窗口，并发调用自动排队；默认输出目录
   `~/.longshot/captures/<timestamp>` 自动去重。
 - `restitch_capture` 仅凭 `run.json` 与帧文件按区间重建 `proof.png`（与原图逐像素

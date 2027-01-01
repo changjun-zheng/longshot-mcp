@@ -49,9 +49,14 @@ duplicated or missing lines.
 - **Deterministic window size**: the capture window is resized through Win32
   `SetWindowPos` before the first frame, so image widths stay the same across
   runs even on VS Code builds that dropped the old window-size settings.
+- **Project-aware capture**: pass `--project <folder>` (or MCP `project_dir`) to
+  open the file inside its project workspace. The Chat/Agents auxiliary bar stays
+  hidden and the Explorer sidebar is collapsed automatically, so project windows
+  keep the same full-width editor as single-file captures.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
-  and no synthetic mouse or keyboard input is sent.
+  and no OS-level synthetic mouse or keyboard input is sent (project mode
+  collapses its own sidebar with a DevTools key event).
 - **Two front ends**: a CLI for humans and an MCP server for agents.
 
 ## Requirements
@@ -113,6 +118,10 @@ uv run longshot capture samples/Sample.java --from-line 50 --to-line 120
 # only the interesting parts, in one image
 uv run longshot capture samples/Sample.java --lines "10-45,120-180"
 
+# open the file inside its project workspace (sidebar collapsed automatically)
+uv run longshot capture src/main/java/com/example/order/service/OrderService.java \
+  --project . --out artifacts/order-service --strict
+
 # reuse your extension set (theme and language support closer to your daily use)
 uv run longshot capture samples/Sample.java --extensions-dir "%USERPROFILE%\.vscode\extensions"
 
@@ -149,6 +158,7 @@ Options for `longshot capture`:
 | `--from-line`, `--to-line` | `1`, end of file | inclusive line range |
 | `--lines` | – | comma separated ranges, e.g. `10-40,80-120,150-`; overrides the two options above |
 | `--out` | `artifacts/longshot/<timestamp>` | output directory |
+| `--project` | – | project folder opened as the VS Code workspace around the file; the auxiliary bar is hidden and the Explorer sidebar collapsed so the editor keeps full width |
 | `--profile` | `%TEMP%\longshot-mcp\profile` | profile used for the throwaway window |
 | `--port` | first free `9334+` | devtools port |
 | `--code-exe` | auto-detected | path to `Code.exe` |
@@ -186,10 +196,11 @@ for the first window to close. `capture_code_image` returns a compact summary by
 default — `ok`, `proof`, `size_px`, covered lines, per-region coverage,
 `problems`, `seams_verified`, `notes` — which is a few hundred tokens for an
 agent. Pass `include_details=true` to get the per-frame and per-seam records
-inline; the full record is always written to `run.json`. Every parameter carries
-a schema description, and the server publishes a title, description and
-instructions so clients that show MCP servers as deferred tool namespaces (e.g.
-Codex) can describe them.
+inline; the full record is always written to `run.json`. Pass `project_dir` to
+open the file inside a local project workspace; the sidebar is collapsed so the
+editor keeps full width. Every parameter carries a schema description, and the
+server publishes a title, description and instructions so clients that show MCP
+servers as deferred tool namespaces (e.g. Codex) can describe them.
 
 Client configuration (installed as a tool — see [Install](#install)):
 
@@ -216,7 +227,7 @@ Without a tool install, run it from the checkout instead:
 
 | Tool | Purpose |
 |---|---|
-| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `include_details=true` adds per-frame and per-seam records |
+| `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `project_dir` opens it inside its project workspace; `include_details=true` adds per-frame and per-seam records |
 | `verify_capture` | audit a saved capture directory (`out_dir`) offline and return `{ok, directory, proof, checks, problems}` |
 | `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |
@@ -232,7 +243,8 @@ artifacts/longshot/<timestamp>/
 
 `run.json` records, for every frame, its scroll position, first visible line,
 clip rectangle and a stabilisation delta; for every seam, the geometric overlap,
-the pixel-verified overlap and whether the two agreed.
+the pixel-verified overlap and whether the two agreed. `options.project_dir` is
+set when the capture opened a project folder.
 
 ### Verification
 
@@ -282,7 +294,10 @@ instead of raising.
 ## How it works
 
 1. Launch VS Code with `--user-data-dir=<throwaway> --remote-debugging-port=<free>`
-   and `--goto <file>:<line>:1`.
+   and `--goto <file>:<line>:1`; in project mode the workspace folder is appended
+   after `--goto`. The throwaway profile keeps the Chat/Agents auxiliary bar
+   hidden, and the Explorer sidebar is collapsed via a DevTools key event only
+   when it is actually visible.
 2. Pin settings in the throwaway profile: smooth scrolling off, sticky scroll
    off, validation decorations off, updates off, plus folding, word wrap, inlay
    hints and git decorations off so the pixels stay stable.

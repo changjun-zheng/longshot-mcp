@@ -37,7 +37,8 @@ mcp = MCPServer(
     instructions=(
         "longshot captures real-pixel long screenshots of source files with a local "
         "VS Code window. Use capture_code_image to make a screenshot (strict=true "
-        "fails the run when coverage or seams do not verify); it returns the proof "
+        "fails the run when coverage or seams do not verify); pass project_dir to open "
+        "a local project folder as the workspace around the file. It returns the proof "
         "PNG path, covered lines, geometry and a problems list. Use restitch_capture "
         "to rebuild proof.png from an existing capture directory without reopening "
         "the editor, and verify_capture to audit a saved capture directory offline "
@@ -160,6 +161,17 @@ async def capture_code_image(
             )
         ),
     ] = None,
+    project_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional local project folder to open as the VS Code workspace around "
+                "the file (e.g. the homework project root). The sidebar is collapsed "
+                "automatically so the captured editor keeps the full window width; "
+                "run.json records project_dir."
+            )
+        ),
+    ] = None,
     output_dir: Annotated[
         str | None,
         Field(
@@ -259,6 +271,11 @@ async def capture_code_image(
         parse_window_size(window_size)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
+    project_path = None
+    if project_dir:
+        project_path = Path(project_dir).expanduser().resolve()
+        if not project_path.is_dir():
+            return {"ok": False, "error": f"project directory not found: {project_path}"}
     out_dir = Path(output_dir).expanduser().resolve() if output_dir else _new_output_dir()
     token = AbortToken()
     events: queue.SimpleQueue = queue.SimpleQueue()
@@ -268,6 +285,7 @@ async def capture_code_image(
         from_line=int(from_line),
         to_line=int(to_line) if to_line else None,
         regions=regions,
+        project_dir=project_path,
         profile_dir=DEFAULT_PROFILE,
         extensions_dir=extensions_dir,
         keep_window=bool(keep_window),

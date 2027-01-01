@@ -23,6 +23,71 @@ def test_version_flag_prints_the_package_version(
     assert capsys.readouterr().out.strip() == f"longshot {__version__}"
 
 
+def test_capture_parser_reads_project_option(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    args = cli.build_parser().parse_args(["capture", "A.java", "--project", str(project)])
+    assert args.project == str(project)
+
+
+def test_capture_rejects_missing_project_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = tmp_path / "A.java"
+    sample.write_text("class A {}\n", encoding="utf-8")
+    missing = tmp_path / "missing-project"
+
+    code = cli.main(
+        [
+            "capture",
+            str(sample),
+            "--project",
+            str(missing),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "--project directory not found" in captured.err
+
+
+def test_capture_passes_project_directory_to_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from longshot.vscode import CaptureResult
+
+    project = tmp_path / "project"
+    project.mkdir()
+    sample = tmp_path / "A.java"
+    sample.write_text("class A {}\n", encoding="utf-8")
+    seen: dict = {}
+
+    class FakeCapture:
+        def __init__(self, options) -> None:
+            seen["options"] = options
+
+        def run(self) -> CaptureResult:
+            return CaptureResult()
+
+    monkeypatch.setattr(cli, "VSCodeCapture", FakeCapture)
+    code = cli.main(
+        [
+            "capture",
+            str(sample),
+            "--project",
+            str(project),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert payload["ok"] is True
+    assert seen["options"].project_dir == project.resolve()
+
+
 def test_restitch_command_rebuilds_a_capture(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
