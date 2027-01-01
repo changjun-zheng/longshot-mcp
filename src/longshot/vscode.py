@@ -467,24 +467,189 @@ def _format_clip(clip: dict) -> dict:
     return {key: round(float(clip[key]), 2) for key in ("x", "y", "width", "height")}
 
 
+def compose_piece(
+    frames: list[np.ndarray],
+    positions: list[float],
+    client_h: float,
+    line_h: float,
+    start_px: float,
+    end_px: float,
+    text_end: float,
+    region: int = 0,
+) -> tuple[np.ndarray, list[dict], dict]:
+    """Turn one region's frames into a single image.
+
+    ``positions`` are CSS offsets relative to the first frame of the region (so
+    the first frame sits at 0); ``start_px``, ``end_px`` and ``text_end`` use
+    the same origin. Returns ``(canvas, overlaps, geometry)``.
+    """
+    if not frames:
+        raise RuntimeError(f"region {region}: no frames captured")
+    scale = frames[0].shape[0] / client_h
+    target_end = min(end_px, text_end)
+
+    if len(frames) == 1:
+        # A range shorter than one viewport needs a crop, not a stitch.
+        frame = frames[0]
+        top = max(0, int(round(start_px * scale)))
+        bottom = min(frame.shape[0], int(round(target_end * scale)))
+        if bottom - top < 10:
+            raise RuntimeError(f"region {region}: requested range is empty")
+        canvas = frame[top:bottom]
+        geometry = {
+            "image_scale": round(scale, 3),
+            "expected_proof_height_dev_px": bottom - top,
+            "proof_height_px": int(canvas.shape[0]),
+            "height_deviation_pct": 0.0,
+        }
+        return canvas, [], geometry
+
+    canvas, overlaps, geometry = stitch_rgb(frames, positions, client_h, line_h, 0.0)
+    # The last frame can overshoot the requested end when the file ends first.
+    overshoot = int(round((positions[-1] + client_h - target_end) * scale))
+    if overshoot > 0 and canvas.shape[0] - overshoot > 10:
+        canvas = canvas[: canvas.shape[0] - overshoot]
+        geometry["expected_proof_height_dev_px"] -= overshoot
+        geometry["proof_height_px"] = int(canvas.shape[0])
+        geometry["height_deviation_pct"] = round(
+            100 * (canvas.shape[0] - geometry["expected_proof_height_dev_px"])
+            / geometry["expected_proof_height_dev_px"], 2
+        )
+    for item in overlaps:
+        item["region"] = region
+    return canvas, overlaps, geometry
+
+
+def combine_pieces(pieces: list[np.ndarray], gap_dev: int = 0) -> np.ndarray:
+    """Stack region images vertically, leaving a blank gap between regions."""
+    if len(pieces) == 1:
+        return pieces[0]
+    background = np.median(pieces[0][-8:].reshape(-1, 3), axis=0).astype(np.uint8)
+    parts: list[np.ndarray] = []
+    for index, piece in enumerate(pieces):
+        if index and gap_dev > 0:
+            parts.append(np.tile(background, (gap_dev, piece.shape[1], 1)).astype(np.uint8))
+        parts.append(piece)
+    return np.vstack(parts)
+
+
+def _frame_content_position(frame: dict, content_h: float | None, line_h: float) -> float | None:
+    """Recover a frame's absolute content offset (CSS px) from its run.json record.
+
+    ``remaining_css`` is the editor's remaining scrollable height, which is the
+    content height minus the current offset. Older records without it fall back
+    to the first visible line number.
+    """
+    remaining = frame.get("remaining_css")
+    if content_h is not None and isinstance(remaining, (int, float)):
+        return float(content_h) - float(remaining)
+    number = frame.get("first_number")
+    if isinstance(number, (int, float)) and number > 0:
+        return (float(number) - 1) * line_h
+    return None
+
+
 def restitch_directory(directory: Path) -> dict:
     """Rebuild proof.png in colour from the frames recorded in run.json."""
-    record = json.loads((directory / "run.json").read_text(encoding="utf-8"))
-    frames = [
-        np.asarray(Image.open(frame["path"]).convert("RGB")) for frame in record["frames"]
-    ]
+    record_path = directory / "run.json"
+    if not record_path.is_file():
+        return {"ok": False, "error": f"run.json not found in {directory}"}
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    frames_meta = record.get("frames") or []
+    if not frames_meta:
+        return {"ok": False, "error": "run.json records no frames"}
     geometry = record.get("geometry", {})
-    base = float(geometry.get("base_position_css") or 0.0)
-    positions = [float(frame["position_css"]) + base for frame in record["frames"]]
-    client_h = float(record["frames"][0]["client_height"])
-    line_height = float(geometry.get("line_height_css") or 19.0)
+    options = record.get("options", {})
 
-    canvas, overlaps, proof_geometry = stitch_rgb(frames, positions, client_h, line_height, base)
+    client_h = geometry.get("client_height_css") or frames_meta[0].get("client_height")
+    if not client_h:
+        scale_hint = float(geometry.get("image_scale") or 1.0)
+        client_h = frames_meta[0]["image"][1] / scale_hint
+    client_h = float(client_h)
+    line_h = float(geometry.get("line_height_css") or 19.0)
+    content_h = geometry.get("content_height_css")
+    content_h = float(content_h) if content_h is not None else None
+    text_end = geometry.get("text_end_css")
+    if text_end is not None:
+        text_end = float(text_end)
+    elif content_h is not None:
+        text_end = content_h - client_h + line_h
+
+    regions = options.get("regions") or geometry.get("regions_requested")
+    if not regions:
+        regions = [[options.get("from_line", 1), options.get("to_line")]]
+
+    grouped: dict[int, list[dict]] = {}
+    for meta in frames_meta:
+        grouped.setdefault(int(meta.get("region", 0)), []).append(meta)
+
+    pieces: list[np.ndarray] = []
+    overlaps: list[dict] = []
+    region_geoms: list[dict] = []
+    region_sizes: list[dict] = []
+    for region in sorted(grouped):
+        group = grouped[region]
+        images = [np.asarray(Image.open(meta["path"]).convert("RGB")) for meta in group]
+        absolute = [_frame_content_position(meta, content_h, line_h) for meta in group]
+        if absolute[0] is None:
+            return {
+                "ok": False,
+                "error": f"region {region}: cannot locate the first frame in content coordinates",
+            }
+        base = absolute[0]
+        positions = [pos - base if pos is not None else 0.0 for pos in absolute]
+        bounds = list(regions[region]) if region < len(regions) else [1, None]
+        start_line = int(bounds[0] or 1)
+        end_line = bounds[1] if len(bounds) > 1 else None
+        start_px = (start_line - 1) * line_h
+        if end_line:
+            end_px = float(end_line) * line_h
+        elif text_end is not None:
+            end_px = text_end
+        else:
+            end_px = start_px + positions[-1] + client_h
+        region_text_end = text_end if text_end is not None else end_px
+        piece, piece_overlaps, piece_geometry = compose_piece(
+            images,
+            positions,
+            client_h,
+            line_h,
+            start_px - base,
+            end_px - base,
+            region_text_end - base,
+            region,
+        )
+        pieces.append(piece)
+        overlaps.extend(piece_overlaps)
+        region_geoms.append(piece_geometry)
+        region_sizes.append(
+            {
+                "region": region,
+                "frames": len(group),
+                "size_px": [int(piece.shape[1]), int(piece.shape[0])],
+                "height_deviation_pct": piece_geometry.get("height_deviation_pct"),
+            }
+        )
+
+    scale = region_geoms[0]["image_scale"]
+    gap_dev = int(round(12 * scale)) if len(pieces) > 1 else 0
+    canvas = combine_pieces(pieces, gap_dev)
     proof = directory / "proof.png"
     Image.fromarray(canvas.astype("uint8")).save(proof)
+
+    proof_geometry: dict = {
+        "image_scale": scale,
+        "proof_height_px": int(canvas.shape[0]),
+        "regions": region_sizes,
+        "gap_dev_px": gap_dev,
+    }
+    if len(pieces) == 1:
+        proof_geometry.update(
+            {key: value for key, value in region_geoms[0].items() if key != "image_scale"}
+        )
     record["overlaps"] = overlaps
     record["geometry"] = {**geometry, **proof_geometry}
-    (directory / "run.json").write_text(
+    record_path.write_text(
         json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return {
@@ -736,70 +901,6 @@ class VSCodeCapture:
 
         return frames, positions
 
-    def _compose_piece(
-        self,
-        frames: list[np.ndarray],
-        positions: list[float],
-        client_h: float,
-        line_h: float,
-        start_px: float,
-        end_px: float,
-        text_end: float,
-        region: int,
-    ) -> tuple[np.ndarray, list[dict], dict]:
-        """Turn one region's frames into a single image."""
-        if not frames:
-            raise RuntimeError(f"region {region}: no frames captured")
-        scale = frames[0].shape[0] / client_h
-        base = positions[0]
-        target_end = min(end_px, text_end)
-
-        if len(frames) == 1:
-            # A range shorter than one viewport needs a crop, not a stitch.
-            frame = frames[0]
-            top = max(0, int(round((start_px - base) * scale)))
-            bottom = min(frame.shape[0], int(round((target_end - base) * scale)))
-            if bottom - top < 10:
-                raise RuntimeError(f"region {region}: requested range is empty")
-            canvas = frame[top:bottom]
-            geometry = {
-                "image_scale": round(scale, 3),
-                "expected_proof_height_dev_px": bottom - top,
-                "proof_height_px": int(canvas.shape[0]),
-                "height_deviation_pct": 0.0,
-            }
-            self.result.notes.append(f"region {region}: single frame cropped")
-            return canvas, [], geometry
-
-        canvas, overlaps, geometry = stitch_rgb(frames, positions, client_h, line_h, base)
-        # The last frame can overshoot the requested end when the file ends first.
-        overshoot = int(round((positions[-1] + client_h - target_end) * scale))
-        if overshoot > 0 and canvas.shape[0] - overshoot > 10:
-            canvas = canvas[: canvas.shape[0] - overshoot]
-            geometry["expected_proof_height_dev_px"] -= overshoot
-            geometry["proof_height_px"] = int(canvas.shape[0])
-            geometry["height_deviation_pct"] = round(
-                100 * (canvas.shape[0] - geometry["expected_proof_height_dev_px"])
-                / geometry["expected_proof_height_dev_px"], 2
-            )
-        for item in overlaps:
-            item["region"] = region
-        return canvas, overlaps, geometry
-
-    @staticmethod
-    def _combine(pieces: list[np.ndarray], gap_dev: int = 0) -> np.ndarray:
-        if len(pieces) == 1:
-            return pieces[0]
-        background = np.median(pieces[0][-8:].reshape(-1, 3), axis=0).astype(np.uint8)
-        parts: list[np.ndarray] = []
-        for index, piece in enumerate(pieces):
-            if index and gap_dev > 0:
-                parts.append(
-                    np.tile(background, (gap_dev, piece.shape[1], 1)).astype(np.uint8)
-                )
-            parts.append(piece)
-        return np.vstack(parts)
-
     def run(self) -> CaptureResult:
         opts = self.options
         opts.out_dir.mkdir(parents=True, exist_ok=True)
@@ -861,9 +962,20 @@ class VSCodeCapture:
                 frames, positions = self._capture_region(
                     start_px, end_px, client_h, line_h, text_end, step_css, index
                 )
-                piece, overlaps, geometry = self._compose_piece(
-                    frames, positions, client_h, line_h, start_px, end_px, text_end, index
+                base_pos = positions[0]
+                relative = [pos - base_pos for pos in positions]
+                piece, overlaps, geometry = compose_piece(
+                    frames,
+                    relative,
+                    client_h,
+                    line_h,
+                    start_px - base_pos,
+                    end_px - base_pos,
+                    text_end - base_pos,
+                    index,
                 )
+                if len(frames) == 1:
+                    self.result.notes.append(f"region {index}: single frame cropped")
                 pieces.append(piece)
                 self.result.overlaps.extend(overlaps)
                 scale = frames[0].shape[0] / client_h
@@ -881,7 +993,7 @@ class VSCodeCapture:
                 self.result.geometry["image_scale"] = round(scale, 3)
 
             gap_dev = int(round(12 * self.result.geometry.get("image_scale", 1.0)))
-            canvas = self._combine(pieces, gap_dev if len(pieces) > 1 else 0)
+            canvas = combine_pieces(pieces, gap_dev if len(pieces) > 1 else 0)
             self._check_abort()
             self._progress("writing", frames=len(self.result.frames), message="writing proof.png")
             proof = opts.out_dir / "proof.png"
