@@ -39,6 +39,9 @@ from .verify import check_content, read_lines
 DEFAULT_PROFILE = Path(tempfile.gettempdir()) / "longshot-mcp" / "profile"
 
 # A fixed window keeps image widths reproducible; ``window_size="none"`` disables it.
+# VS Code 1.151 dropped window.newWindowWidth/Height and reuses the geometry of
+# the last window stored in the profile, so the size is applied to the real
+# window after launch (see resize_window) instead of through settings.
 DEFAULT_WINDOW_SIZE = (1200, 800)
 
 # Settings that make screenshots stable and repeatable in a throwaway profile.
@@ -52,6 +55,14 @@ PROFILE_SETTINGS = {
     "editor.occurrencesHighlight": "off",
     "editor.selectionHighlight": False,
     "editor.codeLens": False,
+    # A folded or wrapped line breaks the line = offset / lineHeight model the
+    # capture relies on, and inlay hints / git decorations smuggle extra pixels
+    # into lines when extensions are loaded.
+    "editor.folding": False,
+    "editor.wordWrap": "off",
+    "editor.inlayHints.enabled": "off",
+    "git.decorations.enabled": False,
+    "scm.diffDecorations": "none",
     "workbench.startupEditor": "none",
     "security.workspace.trust.enabled": False,
     # Never let this profile start an update: a pending installer holds the
@@ -165,6 +176,12 @@ window.__longshot = (() => {
       firstLine: line && line.textContent ? line.textContent.slice(0, 400) : '',
       dpr: window.devicePixelRatio,
       visibility: document.visibilityState,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        outerWidth: window.outerWidth,
+        outerHeight: window.outerHeight
+      },
       editorCount: roots().length
     };
   }
@@ -261,7 +278,13 @@ class CaptureOptions:
 
 
 def settings_overrides(options: CaptureOptions) -> dict:
-    """Translate presentation options into VS Code settings for this run."""
+    """Translate presentation options into VS Code settings for this run.
+
+    The window size is not a setting: VS Code 1.151 removed
+    ``window.newWindowWidth``/``Height`` and otherwise restores the previous
+    window geometry from the profile, so the window is resized after launch by
+    :func:`resize_window` instead.
+    """
     overrides: dict = {}
     if options.theme:
         overrides["workbench.colorTheme"] = options.theme
@@ -271,24 +294,14 @@ def settings_overrides(options: CaptureOptions) -> dict:
         overrides["editor.lineNumbers"] = "off"
     if not options.minimap:
         overrides["editor.minimap.enabled"] = False
-
-    size = parse_window_size(options.window_size)
-    if size is not None:
-        width, height = size
-        overrides.update(
-            {
-                "window.newWindowDimensions": "offset",
-                "window.newWindowWidth": int(width),
-                "window.newWindowHeight": int(height),
-            }
-        )
     return overrides
 
 
 def parse_window_size(value: str | tuple[int, int] | None) -> tuple[int, int] | None:
     """Resolve ``None``/``auto`` to the default size, ``none``/``off`` to nothing.
 
-    Returns ``None`` when the window size should be left to VS Code.
+    Returns the outer window size in CSS pixels, or ``None`` when the window
+    size should be left to VS Code.
     """
     if isinstance(value, tuple):
         return value
@@ -461,6 +474,131 @@ def close_instance(profile_dir: Path, proc: subprocess.Popen | None = None) -> N
             psutil.Process(pid).kill()
         except psutil.Error:
             continue
+
+
+def _capture_window_hwnd(profile_dir: Path) -> int | None:
+    """Return the HWND of the visible top-level window owned by our instance."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    pids = set(_tree_pids(profile_dir))
+    if not pids:
+        return None
+    user32 = ctypes.windll.user32
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    found: list[tuple[int, int]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if (
+            pid.value in pids
+            and user32.IsWindowVisible(hwnd)
+            and user32.GetWindowTextLengthW(hwnd) > 0
+        ):
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            area = (rect.right - rect.left) * (rect.bottom - rect.top)
+            found.append((area, int(hwnd)))
+        return True
+
+    user32.EnumWindows(visit, 0)
+    if not found:
+        return None
+    return max(found)[1]
+
+
+def resize_window(profile_dir: Path, width: int, height: int) -> dict:
+    """Resize the capture window to ``width`` x ``height`` CSS pixels.
+
+    Electron follows the window size it saved in the profile, and VS Code no
+    longer has a setting for the size of a new window, so the real window is
+    resized through the Win32 API once it is up. Returns a small report:
+    ``{"applied": bool, "requested_css": [...], "actual_css": [...] | None,
+    "reason": str}``.
+    """
+    report: dict = {
+        "applied": False,
+        "requested_css": [int(width), int(height)],
+        "actual_css": None,
+        "reason": "",
+    }
+    if os.name != "nt":
+        report["reason"] = "window resizing is only implemented on Windows"
+        return report
+    import ctypes
+    from ctypes import wintypes
+
+    hwnd = _capture_window_hwnd(profile_dir)
+    if hwnd is None:
+        report["reason"] = "capture window not found"
+        return report
+
+    user32 = ctypes.windll.user32
+    # Work in physical pixels on this thread and convert the CSS size with the
+    # window's DPI, so the result is the same on scaled displays.
+    set_awareness = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    previous_context = None
+    if set_awareness is not None:
+        set_awareness.argtypes = [ctypes.c_void_p]
+        set_awareness.restype = ctypes.c_void_p
+        previous_context = set_awareness(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+    try:
+        scale = 1.0
+        get_dpi = getattr(user32, "GetDpiForWindow", None)
+        if get_dpi is not None:
+            get_dpi.argtypes = [wintypes.HWND]
+            get_dpi.restype = ctypes.c_uint
+            dpi = int(get_dpi(hwnd) or 0)
+            if dpi > 0:
+                scale = dpi / 96.0
+
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            report["reason"] = "GetWindowRect failed"
+            return report
+        target_w = int(round(width * scale))
+        target_h = int(round(height * scale))
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        ok = user32.SetWindowPos(
+            hwnd, None, rect.left, rect.top, target_w, target_h, SWP_NOZORDER | SWP_NOACTIVATE
+        )
+        if not ok:
+            report["reason"] = "SetWindowPos failed"
+            return report
+        after = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(after))
+        report.update(
+            {
+                "applied": True,
+                "actual_css": [
+                    round((after.right - after.left) / scale, 1),
+                    round((after.bottom - after.top) / scale, 1),
+                ],
+                "dpi_scale": round(scale, 3),
+            }
+        )
+        return report
+    finally:
+        if set_awareness is not None and previous_context:
+            set_awareness(ctypes.c_void_p(previous_context))
 
 
 def _format_clip(clip: dict) -> dict:
@@ -740,6 +878,26 @@ class VSCodeCapture:
                 return last
         raise TimeoutError(f"editor did not become ready: {last}")
 
+    def _wait_viewport_stable(self, timeout: float = 5.0) -> dict:
+        """Wait for the editor to finish re-laying out after a window resize."""
+        assert self._cdp is not None
+        state = self._cdp.call(PROBE_FN)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.25)
+            previous, state = state, self._cdp.call(PROBE_FN)
+            if not state.get("ok"):
+                continue
+            viewport = state.get("viewport") or {}
+            previous_viewport = previous.get("viewport") or {}
+            if (
+                viewport.get("width") == previous_viewport.get("width")
+                and viewport.get("height") == previous_viewport.get("height")
+                and state.get("clientHeight") == previous.get("clientHeight")
+            ):
+                return state
+        return state
+
     # -- capture ---------------------------------------------------------
     def _position(self, state: dict, fallback_lh: float) -> float | None:
         rendered = state.get("renderOffset")
@@ -926,6 +1084,25 @@ class VSCodeCapture:
             assert self._cdp is not None
             self.result.notes.append(f"fixed overlays hidden: {self._cdp.call(HIDE_FN)}")
             probe = self._cdp.call(PROBE_FN)
+            size = parse_window_size(opts.window_size)
+            if size is not None:
+                report = resize_window(opts.profile_dir, *size)
+                self.result.geometry["window_requested_css"] = [int(size[0]), int(size[1])]
+                if report["applied"]:
+                    self.result.geometry["window_actual_css"] = report["actual_css"]
+                    self.result.notes.append(
+                        "window resized to "
+                        f"{report['actual_css'][0]:.0f}x{report['actual_css'][1]:.0f} css px"
+                    )
+                    probe = self._wait_viewport_stable()
+                else:
+                    self.result.notes.append(f"window size not applied: {report['reason']}")
+            viewport = probe.get("viewport") or {}
+            if viewport:
+                self.result.geometry["viewport_css"] = [
+                    viewport.get("width"),
+                    viewport.get("height"),
+                ]
             self._progress("ready", message="editor ready")
 
             client_h = float(probe["clientHeight"])

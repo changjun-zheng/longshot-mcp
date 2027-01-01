@@ -10,6 +10,7 @@ from longshot.vscode import (
     PROFILE_SETTINGS,
     CaptureOptions,
     parse_window_size,
+    resize_window,
     settings_overrides,
     write_profile_settings,
 )
@@ -78,22 +79,31 @@ def test_settings_overrides_translate_presentation_options() -> None:
     assert overrides["editor.fontSize"] == 14
     assert overrides["editor.lineNumbers"] == "off"
     assert overrides["editor.minimap.enabled"] is False
-    assert overrides["window.newWindowDimensions"] == "offset"
-    assert overrides["window.newWindowWidth"] == 1280
-    assert overrides["window.newWindowHeight"] == 900
 
 
-def test_settings_overrides_use_the_default_window_size() -> None:
-    overrides = settings_overrides(_options())
-    assert overrides == {
-        "window.newWindowDimensions": "offset",
-        "window.newWindowWidth": DEFAULT_WINDOW_SIZE[0],
-        "window.newWindowHeight": DEFAULT_WINDOW_SIZE[1],
+def test_settings_overrides_do_not_touch_window_settings() -> None:
+    # VS Code 1.151 removed window.newWindowWidth/Height; the window is sized
+    # through resize_window instead, so nothing window.* may leak into settings.
+    overrides = settings_overrides(_options(window_size=(1280, 900)))
+    assert overrides == {}
+    defaults = settings_overrides(_options())
+    assert defaults == {}
+    assert not any(key.startswith("window.") for key in PROFILE_SETTINGS)
+    pinned = {key: PROFILE_SETTINGS[key] for key in (
+        "editor.folding", "editor.wordWrap", "editor.inlayHints.enabled"
+    )}
+    assert pinned == {
+        "editor.folding": False,
+        "editor.wordWrap": "off",
+        "editor.inlayHints.enabled": "off",
     }
 
 
-def test_window_size_can_be_disabled() -> None:
-    assert settings_overrides(_options(window_size="none")) == {}
+def test_resize_window_reports_when_no_window_is_running(tmp_path: Path) -> None:
+    report = resize_window(tmp_path, 1200, 800)
+    assert report["applied"] is False
+    assert report["requested_css"] == [1200, 800]
+    assert report["reason"]
 
 
 @pytest.mark.parametrize("value", [None, "auto", "default", ""])
