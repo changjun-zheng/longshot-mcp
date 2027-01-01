@@ -605,6 +605,67 @@ def _format_clip(clip: dict) -> dict:
     return {key: round(float(clip[key]), 2) for key in ("x", "y", "width", "height")}
 
 
+def render_position(state: dict, fallback_lh: float) -> float | None:
+    """Current scroll offset of the editor content in CSS pixels."""
+    rendered = state.get("renderOffset")
+    if isinstance(rendered, (int, float)):
+        return float(rendered)
+    info = state.get("firstLineInfo") or {}
+    number = info.get("firstNumber")
+    if not number:
+        return None
+    line_height = info.get("lineHeight") or fallback_lh
+    return (number - 1) * line_height - float(info.get("topOffset") or 0.0)
+
+
+def content_height_from_probe(probe: dict, line_h: float) -> float:
+    """Full height of the scrollable document, from a probe at any offset.
+
+    ``remaining`` is measured from the viewport bottom to the end of the
+    scroll range (overflow-guard.scrollHeight shrinks as the editor scrolls),
+    so a window opened with ``--goto <line>`` starts already scrolled and
+    reports less than the whole document. Adding the current offset back
+    recovers the real height.
+    """
+    remaining = float(probe.get("remaining") or 0.0)
+    offset = render_position(probe, line_h) or 0.0
+    return remaining + max(0.0, offset)
+
+
+def collect_problems(
+    verification: dict, content: dict, region_meta: list[dict]
+) -> list[str]:
+    """List everything a strict run should treat as a failure."""
+    problems: list[str] = []
+    if content.get("line_numbers_continuous") is False:
+        problems.append("line numbers are not continuous across frames")
+    if content.get("text_matches") is False:
+        problems.append("captured text does not match the file on disk")
+    if not verification.get("all_frames_visible_content", True):
+        problems.append("at least one frame looks blank (possible black capture)")
+    if not verification.get("seams_verified", True):
+        problems.append("at least one seam could not be pixel-verified")
+    for meta in region_meta:
+        region = meta.get("region")
+        wanted = meta.get("to_line")
+        covered = meta.get("covered_to_line")
+        if meta.get("coverage_complete") is False:
+            target = f"line {wanted}" if wanted else "the end of the file"
+            where = f"line {covered}" if covered else "the last captured frame"
+            problems.append(
+                f"region {region} stopped at {where} before {target} "
+                f"({meta.get('stop_reason', 'unknown')})"
+            )
+        elif wanted and covered is not None and covered < wanted:
+            problems.append(f"coverage stopped at line {covered} < requested {wanted}")
+        deviation = abs(float(meta.get("height_deviation_pct") or 0.0))
+        if deviation > 0.5:
+            problems.append(
+                f"region {region} height deviates {meta.get('height_deviation_pct')}%"
+            )
+    return problems
+
+
 def compose_piece(
     frames: list[np.ndarray],
     positions: list[float],
@@ -827,7 +888,7 @@ class VSCodeCapture:
             )
 
     # -- session ---------------------------------------------------------
-    def _launch(self, port: int) -> None:
+    def _launch(self, port: int, goto_line: int) -> None:
         opts = self.options
         args = [
             find_code_exe(opts.code_exe),
@@ -841,7 +902,7 @@ class VSCodeCapture:
             args.append(f"--extensions-dir={opts.extensions_dir}")
         else:
             args.append("--disable-extensions")
-        args += ["--goto", f"{opts.file}:{opts.from_line}:1"]
+        args += ["--goto", f"{opts.file}:{goto_line}:1"]
         self.result.notes.append("launch: " + " ".join(args[1:]))
         self._proc = subprocess.Popen(  # noqa: S603 - fixed executable, list args
             args,
@@ -900,15 +961,7 @@ class VSCodeCapture:
 
     # -- capture ---------------------------------------------------------
     def _position(self, state: dict, fallback_lh: float) -> float | None:
-        rendered = state.get("renderOffset")
-        if isinstance(rendered, (int, float)):
-            return float(rendered)
-        info = state.get("firstLineInfo") or {}
-        number = info.get("firstNumber")
-        if not number:
-            return None
-        line_height = info.get("lineHeight") or fallback_lh
-        return (number - 1) * line_height - float(info.get("topOffset") or 0.0)
+        return render_position(state, fallback_lh)
 
     def _stable_capture(
         self, clip: dict, settle: float, attempts: int = 4
@@ -969,8 +1022,13 @@ class VSCodeCapture:
         text_end: float,
         step_css: float,
         region: int,
-    ) -> tuple[list[np.ndarray], list[float]]:
-        """Scroll down to ``start_px`` and capture until ``end_px`` is covered."""
+    ) -> tuple[list[np.ndarray], list[float], str]:
+        """Scroll down to ``start_px`` and capture until ``end_px`` is covered.
+
+        Returns the frames, their absolute CSS positions and why the loop
+        stopped (``covered``, ``bottom``, ``max_frames``, ``scroll_failed``,
+        ``no_movement`` or ``target_reached``).
+        """
         assert self._cdp is not None
         opts = self.options
 
@@ -994,6 +1052,7 @@ class VSCodeCapture:
         base: float | None = None
         remaining = float(state["remaining"])
         target_end = min(end_px, text_end)
+        stop_reason = "max_frames"
 
         while len(frames) < opts.max_frames:
             self._check_abort()
@@ -1041,23 +1100,28 @@ class VSCodeCapture:
             )
 
             if positions[-1] + client_h >= target_end - 1:
+                stop_reason = "covered"
                 break
             if remaining <= client_h + 1:
                 self.result.notes.append(f"bottom reached in region {region}")
+                stop_reason = "bottom"
                 break
             delta = min(step_css, (target_end - client_h) - positions[-1])
             if delta <= 2:
+                stop_reason = "target_reached"
                 break
             moved = self._cdp.call(SCROLL_FN, float(delta))
             if not moved or not moved.get("ok"):
                 self.result.notes.append(f"scroll failed: {moved}")
+                stop_reason = "scroll_failed"
                 break
             if float(moved.get("applied") or 0) <= 2:
                 self.result.notes.append(f"no movement left in region {region}")
+                stop_reason = "no_movement"
                 break
             remaining = float(moved["remaining"])
 
-        return frames, positions
+        return frames, positions, stop_reason
 
     def run(self) -> CaptureResult:
         opts = self.options
@@ -1077,9 +1141,9 @@ class VSCodeCapture:
         port = pick_free_port(opts.port)
         self.result.geometry["port"] = port
         self.result.notes.append(f"profile: {opts.profile_dir}")
-        self._launch(port)
-        self._progress("launching", message=f"launched on port {port}")
         try:
+            self._launch(port, regions[0][0])
+            self._progress("launching", message=f"launched on port {port}")
             probe = self._wait_ready(port)
             assert self._cdp is not None
             self.result.notes.append(f"fixed overlays hidden: {self._cdp.call(HIDE_FN)}")
@@ -1107,7 +1171,7 @@ class VSCodeCapture:
 
             client_h = float(probe["clientHeight"])
             line_h = float(probe.get("lineHeight") or 19.0)
-            content_h = float(probe["remaining"])
+            content_h = content_height_from_probe(probe, line_h)
             text_end = content_h - client_h + line_h
             step_css = max(40.0, client_h - opts.overlap_css)
             self.result.geometry.update(
@@ -1123,9 +1187,9 @@ class VSCodeCapture:
                 }
             )
 
+            file_lines = read_lines(opts.file)
             pieces: list[np.ndarray] = []
             region_meta: list[dict] = []
-            last_line_in_image = 0
             for index, (start_line, end_line) in enumerate(regions):
                 self._check_abort()
                 start_px = (start_line - 1) * line_h
@@ -1136,7 +1200,7 @@ class VSCodeCapture:
                     message=f"region {index + 1}/{len(regions)}: lines "
                     f"{start_line}-{end_line or 'end'}",
                 )
-                frames, positions = self._capture_region(
+                frames, positions, stop_reason = self._capture_region(
                     start_px, end_px, client_h, line_h, text_end, step_css, index
                 )
                 base_pos = positions[0]
@@ -1156,6 +1220,8 @@ class VSCodeCapture:
                 pieces.append(piece)
                 self.result.overlaps.extend(overlaps)
                 scale = frames[0].shape[0] / client_h
+                target_end = min(end_px, text_end)
+                covered_until = positions[-1] + client_h
                 region_meta.append(
                     {
                         "region": index,
@@ -1164,10 +1230,20 @@ class VSCodeCapture:
                         "frames": len(frames),
                         "size_px": [int(piece.shape[1]), int(piece.shape[0])],
                         "height_deviation_pct": geometry["height_deviation_pct"],
+                        "coverage_complete": covered_until >= target_end - 2,
+                        "covered_to_line": min(
+                            len(file_lines), int(round(covered_until / line_h))
+                        ),
+                        "stop_reason": stop_reason,
                     }
                 )
-                last_line_in_image = int(min(end_px, text_end) // line_h)
+                if stop_reason == "max_frames":
+                    self.result.notes.append(
+                        f"warning: region {index} hit the max_frames limit of "
+                        f"{opts.max_frames} frames"
+                    )
                 self.result.geometry["image_scale"] = round(scale, 3)
+            last_line_in_image = region_meta[-1]["covered_to_line"]
 
             gap_dev = int(round(12 * self.result.geometry.get("image_scale", 1.0)))
             canvas = combine_pieces(pieces, gap_dev if len(pieces) > 1 else 0)
@@ -1181,13 +1257,13 @@ class VSCodeCapture:
             first_line = self.result.frames[0]["first_number"]
             if first_line is None:
                 # Line numbers can be hidden; fall back to the requested start.
-                first_line = opts.from_line
+                first_line = regions[0][0]
             self.result.verification = {
                 "regions": region_meta,
                 "first_line": first_line,
                 "last_line_in_image": last_line_in_image,
-                "requested_from_line": opts.from_line,
-                "requested_to_line": opts.to_line,
+                "requested_from_line": regions[0][0],
+                "requested_to_line": regions[0][1] if len(regions) == 1 else None,
                 "size_px": [int(canvas.shape[1]), int(canvas.shape[0])],
                 "all_frames_visible_content": all(
                     f["mean_luma"] > 2 for f in self.result.frames
@@ -1204,26 +1280,11 @@ class VSCodeCapture:
                         f"{meta['height_deviation_pct']}% from the expected height"
                     )
 
-            problems: list[str] = []
-            content = check_content(self.result.frames, read_lines(opts.file), line_h)
+            content = check_content(self.result.frames, file_lines, line_h)
             self.result.verification["content"] = content.as_dict()
-            if content.line_numbers_continuous is False:
-                problems.append("line numbers are not continuous across frames")
-            if content.text_matches is False:
-                problems.append("captured text does not match the file on disk")
-            if opts.to_line and last_line_in_image < opts.to_line:
-                problems.append(
-                    f"coverage stopped at line {last_line_in_image} < requested {opts.to_line}"
-                )
-            if not self.result.verification["all_frames_visible_content"]:
-                problems.append("at least one frame looks blank (possible black capture)")
-            if not self.result.verification["seams_verified"]:
-                problems.append("at least one seam could not be pixel-verified")
-            for meta in region_meta:
-                if abs(meta["height_deviation_pct"]) > 0.5:
-                    problems.append(
-                        f"region {meta['region']} height deviates {meta['height_deviation_pct']}%"
-                    )
+            problems = collect_problems(
+                self.result.verification, content.as_dict(), region_meta
+            )
             self.result.verification["problems"] = problems
             if opts.strict and problems:
                 # Keep the proof and the run record, but report the run as failed.

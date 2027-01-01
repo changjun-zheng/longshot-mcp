@@ -26,8 +26,18 @@ def _default_out_dir() -> Path:
 def cmd_capture(args: argparse.Namespace) -> int:
     try:
         parse_window_size(args.window_size)
+        regions = parse_regions(args.lines) if args.lines else None
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
+        return 2
+    if args.from_line < 1:
+        print("--from-line must be at least 1", file=sys.stderr)
+        return 2
+    if args.to_line is not None and args.to_line < args.from_line:
+        print(
+            f"--to-line {args.to_line} is before --from-line {args.from_line}",
+            file=sys.stderr,
+        )
         return 2
     window_size = args.window_size
     options = CaptureOptions(
@@ -35,7 +45,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         out_dir=Path(args.out).resolve() if args.out else _default_out_dir().resolve(),
         from_line=args.from_line,
         to_line=args.to_line,
-        regions=parse_regions(args.lines) if args.lines else None,
+        regions=regions,
         profile_dir=Path(args.profile).resolve() if args.profile else DEFAULT_PROFILE,
         port=args.port,
         code_exe=args.code_exe,
