@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   supports glob filters, case sensitivity and bounded results, and returns
   structured errors for missing directories or empty queries
   (`tests/test_project.py`, `tests/test_cli.py`, `tests/test_server.py`).
+- Project file reader: `read_project_lines()` and MCP tool `read_project_file`
+  return numbered source lines from a file inside the project (bounded by
+  `max_lines` up to 400, restricted to `project_dir`, structured errors for
+  missing, binary, oversized or out-of-project files) so agents can confirm
+  method boundaries before choosing capture ranges (`tests/test_project.py`,
+  `tests/test_server.py`).
 
 ## [0.3.0] - 2027-01-01
 

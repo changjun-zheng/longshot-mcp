@@ -18,7 +18,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
 from . import __version__
-from .project import search_project
+from .project import read_project_lines, search_project
 from .vscode import (
     DEFAULT_PROFILE,
     AbortToken,
@@ -38,8 +38,10 @@ mcp = MCPServer(
     instructions=(
         "longshot captures real-pixel long screenshots of source files with a local "
         "VS Code window. For an existing project, use search_project_code first to "
-        "locate classes or methods and their 1-based line numbers, then call "
-        "capture_code_image with project_dir and lines to capture only the key code. "
+        "locate classes or methods and their 1-based line numbers, then "
+        "read_project_file to inspect surrounding source lines when exact method "
+        "boundaries are needed, and call capture_code_image with project_dir and "
+        "lines to capture only the key code. "
         "Use capture_code_image to make a screenshot (strict=true "
         "fails the run when coverage or seams do not verify); pass project_dir to open "
         "a local project folder as the workspace around the file. It returns the proof "
@@ -367,6 +369,53 @@ def search_project_code(
             max_results=max_results,
             context_lines=context_lines,
             case_sensitive=case_sensitive,
+        )
+    except Exception as exc:  # noqa: BLE001 - report, never crash the session
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@mcp.tool()
+def read_project_file(
+    project_dir: Annotated[
+        str,
+        Field(description="Project root folder that contains the file (read-only)."),
+    ],
+    file: Annotated[
+        str,
+        Field(
+            description=(
+                "Absolute path, or path relative to project_dir, of the text file "
+                "to read (for example a file returned by search_project_code)."
+            )
+        ),
+    ],
+    start_line: Annotated[
+        int,
+        Field(description="First line to return (1-based)."),
+    ] = 1,
+    end_line: Annotated[
+        int | None,
+        Field(description="Last line to return (inclusive); omit to read until max_lines or EOF."),
+    ] = None,
+    max_lines: Annotated[
+        int,
+        Field(description="Maximum number of lines to return (clamped to 1..400)."),
+    ] = 200,
+) -> dict:
+    """Read numbered lines from a source file inside a project before capturing.
+
+    Lets an agent inspect exact method boundaries after ``search_project_code``
+    and choose the ``lines`` ranges for ``capture_code_image`` without guessing.
+    Read-only and restricted to files under ``project_dir``. Missing, binary,
+    oversized or out-of-project files yield a structured ``ok: false`` result.
+    """
+    try:
+        return read_project_lines(
+            project_dir,
+            file,
+            start_line=int(start_line),
+            end_line=int(end_line) if end_line is not None else None,
+            max_lines=int(max_lines),
         )
     except Exception as exc:  # noqa: BLE001 - report, never crash the session
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

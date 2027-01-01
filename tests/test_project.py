@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from longshot.project import search_project
+from longshot.project import read_project_lines, search_project
 
 
 def _make_project(tmp_path: Path) -> Path:
@@ -134,3 +134,82 @@ def test_search_project_decodes_gb18030_sources(tmp_path: Path) -> None:
     result = search_project(root, "订单服务")
     assert result["match_count"] == 1
     assert result["files"][0]["matches"][0]["line"] == 1
+
+
+def test_read_project_lines_returns_numbered_range(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+
+    relative = read_project_lines(
+        root, "src/service/OrderService.java", start_line=2, end_line=4
+    )
+
+    assert relative["ok"] is True
+    assert relative["path"] == "src/service/OrderService.java"
+    assert relative["absolute_path"] == str(
+        (root / "src/service/OrderService.java").resolve()
+    )
+    assert relative["total_lines"] == 9
+    assert relative["start_line"] == 2
+    assert relative["end_line"] == 4
+    assert [entry["line"] for entry in relative["lines"]] == [2, 3, 4]
+    assert relative["lines"][0]["text"] == "  // 创建订单"
+    assert relative["truncated"] is True
+    assert relative["has_more"] is True
+
+    absolute = read_project_lines(
+        root, root / "src/service/OrderService.java", start_line=5, end_line=9
+    )
+    assert absolute["ok"] is True
+    assert absolute["end_line"] == 9
+    assert absolute["truncated"] is False
+    assert absolute["has_more"] is False
+
+
+def test_read_project_lines_respects_max_lines_and_rejects_invalid_input(
+    tmp_path: Path,
+) -> None:
+    root = _make_project(tmp_path)
+
+    limited = read_project_lines(root, "src/service/OrderService.java", max_lines=2)
+    assert limited["end_line"] == 2
+    assert len(limited["lines"]) == 2
+    assert limited["truncated"] is True
+
+    clamped = read_project_lines(
+        root, "src/service/OrderService.java", max_lines=99999
+    )
+    assert len(clamped["lines"]) == 9
+    assert clamped["truncated"] is False
+
+    outside = read_project_lines(root, tmp_path / "outside.txt")
+    assert outside["ok"] is False and "outside project" in outside["error"]
+    missing = read_project_lines(root, "Nope.java")
+    assert missing["ok"] is False and "file not found" in missing["error"]
+    bad_range = read_project_lines(
+        root, "src/service/OrderService.java", start_line=5, end_line=2
+    )
+    assert bad_range["ok"] is False and "before start_line" in bad_range["error"]
+    beyond = read_project_lines(
+        root, "src/service/OrderService.java", start_line=99
+    )
+    assert beyond["ok"] is False and "beyond end of file" in beyond["error"]
+    bad_start = read_project_lines(
+        root, "src/service/OrderService.java", start_line=0
+    )
+    assert bad_start["ok"] is False and "at least 1" in bad_start["error"]
+
+
+def test_read_project_lines_rejects_binary_and_handles_empty_files(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "blob.bin").write_bytes(b"abc\x00def")
+    (root / "empty.txt").write_bytes(b"")
+
+    binary = read_project_lines(root, "blob.bin")
+    assert binary["ok"] is False and "not a readable text file" in binary["error"]
+
+    empty = read_project_lines(root, "empty.txt")
+    assert empty["ok"] is True
+    assert empty["total_lines"] == 0
+    assert empty["lines"] == []
+    assert empty["has_more"] is False

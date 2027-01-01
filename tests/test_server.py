@@ -156,6 +156,39 @@ def test_capture_passes_project_directory_to_options(
     assert seen["options"].project_dir == project.resolve()
 
 
+def test_read_project_file_tool_returns_lines_and_documents_schema(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "OrderService.java").write_text(
+        "class OrderService {\n  void createOrder() {}\n}\n", encoding="utf-8"
+    )
+
+    result = server.read_project_file(
+        str(project), "OrderService.java", start_line=1, end_line=2
+    )
+
+    assert result["ok"] is True
+    assert result["total_lines"] == 3
+    assert [entry["line"] for entry in result["lines"]] == [1, 2]
+    assert result["lines"][1]["text"] == "  void createOrder() {}"
+
+    missing = server.read_project_file(str(tmp_path / "nope"), "x.java")
+    assert missing["ok"] is False and "project directory not found" in missing["error"]
+    outside = server.read_project_file(str(project), str(tmp_path / "x.txt"))
+    assert outside["ok"] is False and "outside project" in outside["error"]
+
+    tools = asyncio.run(server.mcp.list_tools())
+    reader = next(t for t in tools if t.name == "read_project_file")
+    schema = reader.inputSchema if hasattr(reader, "inputSchema") else reader.input_schema
+    props = schema["properties"]
+    assert {"project_dir", "file", "start_line", "end_line", "max_lines"} <= set(props)
+    for name, spec in props.items():
+        assert spec.get("description"), f"{name} has no description"
+    assert "read_project_file" in (server.mcp.instructions or "")
+
+
 def test_search_project_code_returns_grouped_matches(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

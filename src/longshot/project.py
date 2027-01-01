@@ -34,6 +34,7 @@ MAX_FILE_BYTES = 2_000_000
 MAX_SCAN_FILES = 5000
 MAX_RESULTS = 200
 MAX_CONTEXT_LINES = 5
+MAX_READ_LINES = 400
 MAX_TEXT_CHARS = 400
 
 
@@ -201,4 +202,96 @@ def search_project(
         "skipped_files": skipped_files,
         "files": matched_files,
         "warnings": warnings,
+    }
+
+
+def read_project_lines(
+    project_dir: Path | str,
+    file: str | Path,
+    *,
+    start_line: int = 1,
+    end_line: int | None = None,
+    max_lines: int = 200,
+) -> dict:
+    """Return numbered source lines from a text file inside a project.
+
+    Args:
+        project_dir: Project root directory that contains the file.
+        file: Absolute path, or path relative to ``project_dir``.
+        start_line: First line to return (1-based).
+        end_line: Last line to return (inclusive); omitted means until the
+            line limit or end of file.
+        max_lines: Maximum lines to return, clamped to 1..400.
+
+    Returns:
+        A JSON-serialisable dict with ``ok``, ``path``, ``absolute_path``,
+        ``total_lines``, ``start_line``, ``end_line``, ``lines`` (each entry
+        has 1-based ``line`` and capped ``text``), ``truncated`` and
+        ``has_more``. Missing, binary, oversized or out-of-project files return
+        ``{"ok": False, "error": ...}`` instead of raising.
+    """
+    root = Path(project_dir).expanduser().resolve()
+    if not root.is_dir():
+        return {"ok": False, "error": f"project directory not found: {root}"}
+    candidate = Path(file).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    target = candidate.resolve()
+    try:
+        relative = target.relative_to(root).as_posix()
+    except ValueError:
+        return {"ok": False, "error": f"file is outside project directory: {target}"}
+    if not target.is_file():
+        return {"ok": False, "error": f"file not found: {target}"}
+    if start_line < 1:
+        return {"ok": False, "error": "start_line must be at least 1"}
+    if end_line is not None and end_line < start_line:
+        return {"ok": False, "error": f"end_line {end_line} is before start_line {start_line}"}
+    limit = max(1, min(int(max_lines), MAX_READ_LINES))
+    try:
+        if target.stat().st_size > MAX_FILE_BYTES:
+            return {"ok": False, "error": f"file is too large to read: {target}"}
+        raw = target.read_bytes()
+    except OSError as exc:
+        return {"ok": False, "error": f"{relative}: {exc.strerror or exc}"}
+    text = _decode_text(raw)
+    if text is None:
+        return {"ok": False, "error": f"not a readable text file: {relative}"}
+    lines = text.splitlines()
+    total_lines = len(lines)
+    if total_lines == 0:
+        return {
+            "ok": True,
+            "path": relative,
+            "absolute_path": str(target),
+            "total_lines": 0,
+            "start_line": start_line,
+            "end_line": 0,
+            "lines": [],
+            "truncated": False,
+            "has_more": False,
+        }
+    if start_line > total_lines:
+        return {
+            "ok": False,
+            "error": f"start_line {start_line} is beyond end of file ({total_lines} lines)",
+            "total_lines": total_lines,
+        }
+    last = min(total_lines, start_line + limit - 1)
+    if end_line is not None:
+        last = min(last, end_line)
+    selected = [
+        {"line": number, "text": _preview(lines[number - 1])}
+        for number in range(start_line, last + 1)
+    ]
+    return {
+        "ok": True,
+        "path": relative,
+        "absolute_path": str(target),
+        "total_lines": total_lines,
+        "start_line": start_line,
+        "end_line": last,
+        "lines": selected,
+        "truncated": last < total_lines,
+        "has_more": last < total_lines,
     }

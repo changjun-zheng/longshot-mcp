@@ -56,8 +56,9 @@ duplicated or missing lines.
 - **Project search for agents**: `longshot search <project> <query>` (and the
   `search_project_code` MCP tool) finds literal text across source files while
   skipping hidden, VCS and build folders, and returns grouped matches with
-  1-based line numbers and context so an agent can choose the right file and
-  `lines` range before capturing.
+  1-based line numbers and context. The MCP `read_project_file` tool returns
+  numbered lines inside the project so an agent can confirm exact method
+  boundaries before choosing the `lines` range to capture.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
   and no OS-level synthetic mouse or keyboard input is sent (project mode
@@ -208,8 +209,9 @@ agent. Pass `include_details=true` to get the per-frame and per-seam records
 inline; the full record is always written to `run.json`. Pass `project_dir` to
 open the file inside a local project workspace; the sidebar is collapsed so the
 editor keeps full width. Agents can call `search_project_code` first to find a
-class or method and its line numbers, then pass those lines to
-`capture_code_image`. Every parameter carries a schema description, and the
+class or method and its line numbers, `read_project_file` to inspect exact
+method boundaries, then pass those lines to `capture_code_image`. Every
+parameter carries a schema description, and the
 server publishes a title, description and instructions so clients that show MCP
 servers as deferred tool namespaces (e.g. Codex) can describe them.
 
@@ -240,6 +242,7 @@ Without a tool install, run it from the checkout instead:
 |---|---|
 | `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `project_dir` opens it inside its project workspace; `include_details=true` adds per-frame and per-seam records |
 | `search_project_code` | read-only literal search in a project (`query`, optional `file_pattern`, `max_results`, `context_lines`, `case_sensitive`), returning matches grouped by file with 1-based line numbers and context |
+| `read_project_file` | read numbered source lines from a file inside a project (`start_line`, `end_line`, `max_lines` up to 400) so an agent can confirm exact method boundaries before choosing capture ranges |
 | `verify_capture` | audit a saved capture directory (`out_dir`) offline and return `{ok, directory, proof, checks, problems}` |
 | `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |

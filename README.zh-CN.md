@@ -60,7 +60,8 @@ uv run longshot serve
 ```
 
 工具：`capture_code_image`（支持 `lines="10-40,80-120"`、`project_dir`）、
-`search_project_code`、`verify_capture`、`restitch_capture`、`capture_environment`。
+`search_project_code`、`read_project_file`、`verify_capture`、`restitch_capture`、
+`capture_environment`。
 
 - `capture_code_image` 默认返回精简摘要：`ok`、`proof`、`size_px`、覆盖到的行号、
   每段覆盖情况（`coverage_complete` / `covered_to_line` / `stop_reason`）、
@@ -79,8 +80,9 @@ uv run longshot serve
 - 每个工具参数都在 schema 里带说明，服务器还发布了标题、简介与 instructions，
   便于 Codex 等把 MCP 服务器显示为延迟工具命名空间的客户端描述它。
 - `search_project_code` 在本地项目里做只读文本检索（忽略 `.git`、`node_modules`、
-  `target`、`build` 等目录），按文件分组返回相对/绝对路径、1 起始行号与上下文，
-  Agent 可据此选择行段再调用 `capture_code_image`。
+  `target`、`build` 等目录），按文件分组返回相对/绝对路径、1 起始行号与上下文；
+  `read_project_file` 可按行号读取项目内源码（最多 400 行/次，限制在 `project_dir`
+  内），Agent 确认方法边界后再调用 `capture_code_image`。
 
 ## 输出
 
