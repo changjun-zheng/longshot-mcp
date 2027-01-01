@@ -1,11 +1,18 @@
 """longshot: long screenshots of code editors, exposed as an MCP tool."""
 
-from .vscode import CaptureOptions, CaptureResult, VSCodeCapture, restitch_directory
+from .vscode import (
+    CaptureOptions,
+    CaptureResult,
+    VSCodeCapture,
+    restitch_directory,
+    verify_capture_directory,
+)
 
 __all__ = [
     "CaptureOptions",
     "CaptureResult",
     "VSCodeCapture",
     "restitch_directory",
+    "verify_capture_directory",
 ]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

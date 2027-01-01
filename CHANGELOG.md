@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Offline capture audit: `verify_capture_directory(directory)` returns
+  `{ok, directory, proof, checks, problems}` with `record`, `frames`,
+  `frame_images`, `proof`, `layout` and `verification` checks. It reuses
+  `collect_problems()` so stored and recomputed problems both fail the audit,
+  and validates proof height against the sum of region heights plus inter-region
+  gaps (`tests/test_verify.py`).
+- CLI offline commands `longshot restitch <out_dir>` and
+  `longshot verify <out_dir>`: JSON on stdout, exit code 0 when `ok` is true and
+  1 otherwise; top-level `longshot --version` (`tests/test_cli.py`).
+- MCP tool `verify_capture` (documented `out_dir` parameter, structured result
+  for missing or broken directories, no protocol error) and its server
+  instructions entry (`tests/test_server.py`).
+- Portable frame lookup: when a recorded absolute frame path no longer exists,
+  restitch and audit fall back to the same file name inside the capture
+  directory, so a capture folder can be moved or copied and still be rebuilt or
+  verified.
+
+### Changed
+
+- `restitch_directory()` reports an unreadable `run.json` and missing/unreadable
+  frame images as `{"ok": false, "error": ...}` instead of raising; the error
+  names the affected frame.
+- README (English and Chinese), CHANGELOG and AGENTS.md document the offline
+  commands, the `verify_capture` tool and the audit invariants.
+
+### Fixed
+
+- `restitch_capture` failed with `FileNotFoundError` after a capture directory
+  was moved to another path or machine, because `run.json` stores absolute
+  frame paths from the capture machine.
+
 ## [0.2.0] - 2027-01-01
 
 ### Added

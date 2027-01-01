@@ -42,6 +42,10 @@ duplicated or missing lines.
   (`coverage_complete`, `covered_to_line`, `stop_reason`), a black-frame check and
   per-seam confirmation in `run.json`; `problems[]` lists everything a strict run
   would fail on.
+- **Offline inspection**: `longshot verify <out_dir>` (and the `verify_capture`
+  MCP tool) audits a saved capture directory without launching an editor, and
+  `longshot restitch <out_dir>` rebuilds `proof.png` from its frames even after
+  the directory has been moved.
 - **Deterministic window size**: the capture window is resized through Win32
   `SetWindowPos` before the first frame, so image widths stay the same across
   runs even on VS Code builds that dropped the old window-size settings.
@@ -71,7 +75,8 @@ uv tool install .
 uv tool install "longshot-mcp @ git+https://github.com/changjun-zheng/longshot-mcp"
 ```
 
-`longshot` then runs from anywhere, with the `capture` and `serve` subcommands.
+`longshot` then runs from anywhere, with the `capture`, `restitch`, `verify`
+and `serve` subcommands.
 
 For development, work inside the repository instead:
 
@@ -114,6 +119,30 @@ uv run longshot capture samples/Sample.java --extensions-dir "%USERPROFILE%\.vsc
 # keep the window open for inspection
 uv run longshot capture samples/Sample.java --keep-window
 ```
+
+Offline commands work on a saved capture directory without starting VS Code.
+They print JSON on stdout and exit 0 when `ok` is true, otherwise 1:
+
+```bash
+# audit frames, proof.png, layout and verification results
+uv run longshot verify artifacts/demo
+
+# rebuild proof.png and overlaps from the saved frames (also after moving the folder)
+uv run longshot restitch artifacts/demo
+
+# print the installed version
+uv run longshot --version
+```
+
+| Command | Meaning |
+|---|---|
+| `longshot capture <file> [options]` | capture a file in an isolated VS Code window |
+| `longshot verify <out_dir>` | audit a saved capture directory; JSON on stdout, exit 0 when ok |
+| `longshot restitch <out_dir>` | rebuild `proof.png` from the frames in `<out_dir>`; JSON on stdout, exit 0 when ok |
+| `longshot serve` | run the MCP server on stdio |
+| `longshot --version` | print the version |
+
+Options for `longshot capture`:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -188,6 +217,7 @@ Without a tool install, run it from the checkout instead:
 | Tool | Purpose |
 |---|---|
 | `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `include_details=true` adds per-frame and per-seam records |
+| `verify_capture` | audit a saved capture directory (`out_dir`) offline and return `{ok, directory, proof, checks, problems}` |
 | `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |
 
@@ -227,6 +257,27 @@ shows up as `coverage stopped at line N < requested M` in `problems[]`.
 The text comparison ignores leading/trailing whitespace, because the editor draws
 indentation as non-breaking spaces; it compares the first 300 characters, which
 is enough to catch a wrong or shifted line.
+
+### Offline audit
+
+`longshot verify <out_dir>` (or the `verify_capture` MCP tool) checks a saved
+capture without opening VS Code and returns
+`{ok, directory, proof, checks, problems}`. Each entry in `checks` has a `name`,
+`ok` and an optional `detail`:
+
+| Check | Passes when |
+|---|---|
+| `record` | `run.json` exists and parses as a JSON object |
+| `frames` | at least one frame is recorded |
+| `frame_images` | every frame exists (recorded path, or the same file name inside the capture directory) and matches its recorded pixel size |
+| `proof` | `proof.png` exists, opens, and matches the recorded `size_px` |
+| `layout` | the recorded proof height equals the sum of region heights plus the 12 px × scale gap between regions |
+| `verification` | neither `verification.problems[]` nor problems recomputed from the stored coverage/content flags are present |
+
+`longshot restitch <out_dir>` and `restitch_capture` resolve frames the same
+portable way, so a capture folder can be moved or copied to another machine and
+still be rebuilt; a missing or unreadable frame returns `{"ok": false, "error": ...}`
+instead of raising.
 
 ## How it works
 

@@ -20,6 +20,21 @@ uv run longshot capture samples/Sample.java --from-line 50 --to-line 120
 uv run longshot capture samples/Sample.java --lines "10-45,120-180"
 ```
 
+离线命令不需要启动 VS Code，stdout 输出 JSON，`ok` 为 true 时退出码 0，否则 1：
+
+```bash
+# 离线审计已保存的采集目录：帧文件、proof.png、布局与校验结果
+uv run longshot verify artifacts/demo
+
+# 仅凭帧文件重建 proof.png 与 overlaps（目录移动后同样可用）
+uv run longshot restitch artifacts/demo
+
+# 查看版本
+uv run longshot --version
+```
+
+命令一览：`capture`、`verify`、`restitch`、`serve`、`--version`。
+
 ## 作为 MCP 使用
 
 ```bash
@@ -37,8 +52,8 @@ uv run longshot serve
 }
 ```
 
-工具：`capture_code_image`（支持 `lines="10-40,80-120"`）、`restitch_capture`、
-`capture_environment`。
+工具：`capture_code_image`（支持 `lines="10-40,80-120"`）、`verify_capture`、
+`restitch_capture`、`capture_environment`。
 
 - `capture_code_image` 默认返回精简摘要：`ok`、`proof`、`size_px`、覆盖到的行号、
   每段覆盖情况（`coverage_complete` / `covered_to_line` / `stop_reason`）、
@@ -47,7 +62,11 @@ uv run longshot serve
 - 每次采集会独占采集窗口，并发调用自动排队；默认输出目录
   `~/.longshot/captures/<timestamp>` 自动去重。
 - `restitch_capture` 仅凭 `run.json` 与帧文件按区间重建 `proof.png`（与原图逐像素
-  一致）；目录不可读时返回 `{"ok": false, "error": ...}` 而不抛异常。
+  一致）；目录移动后可按捕获目录内的同名帧文件定位，缺帧或不可读时返回
+  `{"ok": false, "error": ...}` 而不抛异常。
+- `verify_capture`（对应 CLI `longshot verify <out_dir>`）离线审计采集目录，返回
+  `{ok, directory, proof, checks, problems}`，`checks` 依次检查 `record`、`frames`、
+  `frame_images`、`proof`、`layout`、`verification` 六项。
 - 每个工具参数都在 schema 里带说明，服务器还发布了标题、简介与 instructions，
   便于 Codex 等把 MCP 服务器显示为延迟工具命名空间的客户端描述它。
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -166,6 +167,59 @@ def test_restitch_reports_missing_record(tmp_path: Path) -> None:
     result = restitch_directory(tmp_path)
     assert result["ok"] is False
     assert "run.json" in result["error"]
+
+
+def test_restitch_reports_corrupt_record(tmp_path: Path) -> None:
+    (tmp_path / "run.json").write_text("{not json", encoding="utf-8")
+    result = restitch_directory(tmp_path)
+    assert result["ok"] is False
+    assert "cannot read run.json" in result["error"]
+
+
+def test_restitch_finds_frames_in_a_moved_directory(tmp_path: Path) -> None:
+    content = _content()
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    positions = [0, 60, 120]
+    paths = _write_frames(origin, content, positions, height=200)
+    _record(origin, paths, positions, remaining=[500, 440, 380])
+
+    moved = tmp_path / "moved"
+    shutil.move(str(origin), str(moved))
+
+    result = restitch_directory(moved)
+
+    assert result["ok"] is True, result
+    assert result["size"] == [24, 310]
+    rebuilt = np.asarray(Image.open(moved / "proof.png").convert("RGB"))
+    assert np.array_equal(rebuilt, content[:310])
+
+
+def test_restitch_reports_a_missing_frame(tmp_path: Path) -> None:
+    content = _content()
+    positions = [0, 60, 120]
+    paths = _write_frames(tmp_path, content, positions, height=200)
+    _record(tmp_path, paths, positions, remaining=[500, 440, 380])
+    paths[1].unlink()
+
+    result = restitch_directory(tmp_path)
+
+    assert result["ok"] is False
+    assert "frame_01.png" in result["error"]
+    assert "cannot load frame" in result["error"]
+
+
+def test_restitch_reports_an_unreadable_frame(tmp_path: Path) -> None:
+    content = _content()
+    positions = [0]
+    paths = _write_frames(tmp_path, content, positions, height=200)
+    _record(tmp_path, paths, positions, remaining=[500])
+    paths[0].write_text("not an image", encoding="utf-8")
+
+    result = restitch_directory(tmp_path)
+
+    assert result["ok"] is False
+    assert "cannot load frame" in result["error"]
 
 
 def test_compose_piece_crops_single_frame_and_reports_empty_range() -> None:

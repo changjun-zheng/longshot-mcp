@@ -1,4 +1,4 @@
-"""Command line entry point: ``longshot capture`` / ``longshot serve``."""
+"""Command line entry point: ``longshot capture`` / ``serve`` / ``restitch`` / ``verify``."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import argparse
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
+from . import __version__
 from .vscode import (
     DEFAULT_PROFILE,
     CaptureOptions,
@@ -15,6 +17,8 @@ from .vscode import (
     close_instance,
     parse_regions,
     parse_window_size,
+    restitch_directory,
+    verify_capture_directory,
 )
 
 
@@ -78,6 +82,26 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0 if result.error is None else 1
 
 
+def _run_directory_command(
+    args: argparse.Namespace, operation: Callable[[Path], dict]
+) -> int:
+    directory = Path(args.out_dir).resolve()
+    try:
+        result = operation(directory)
+    except Exception as exc:  # offline helpers report failures, never tracebacks
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
+def cmd_restitch(args: argparse.Namespace) -> int:
+    return _run_directory_command(args, restitch_directory)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    return _run_directory_command(args, verify_capture_directory)
+
+
 def cmd_serve(_: argparse.Namespace) -> int:
     from .server import main as serve
 
@@ -87,6 +111,9 @@ def cmd_serve(_: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="longshot", description=__doc__)
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     capture = sub.add_parser("capture", help="capture a long screenshot of a file in VS Code")
@@ -143,6 +170,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail the run when coverage, seams or heights do not verify",
     )
     capture.set_defaults(func=cmd_capture)
+
+    restitch = sub.add_parser(
+        "restitch",
+        help="rebuild proof.png and overlaps from a saved capture's frames",
+    )
+    restitch.add_argument("out_dir", help="capture output directory containing run.json")
+    restitch.set_defaults(func=cmd_restitch)
+
+    verify = sub.add_parser(
+        "verify",
+        help="audit a saved capture directory without opening VS Code",
+    )
+    verify.add_argument("out_dir", help="capture output directory containing run.json")
+    verify.set_defaults(func=cmd_verify)
 
     serve = sub.add_parser("serve", help="run the MCP server on stdio")
     serve.set_defaults(func=cmd_serve)

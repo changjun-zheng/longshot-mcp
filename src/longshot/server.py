@@ -26,6 +26,7 @@ from .vscode import (
     parse_regions,
     parse_window_size,
     restitch_directory,
+    verify_capture_directory,
 )
 
 mcp = MCPServer(
@@ -39,7 +40,9 @@ mcp = MCPServer(
         "fails the run when coverage or seams do not verify); it returns the proof "
         "PNG path, covered lines, geometry and a problems list. Use restitch_capture "
         "to rebuild proof.png from an existing capture directory without reopening "
-        "the editor. Use capture_environment to check where VS Code was found."
+        "the editor, and verify_capture to audit a saved capture directory offline "
+        "(frames, proof.png, layout and verification problems). Use "
+        "capture_environment to check where VS Code was found."
     ),
 )
 
@@ -305,6 +308,33 @@ def restitch_capture(
     """
     try:
         return restitch_directory(Path(out_dir).expanduser().resolve())
+    except Exception as exc:  # noqa: BLE001 - report, never crash the session
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@mcp.tool()
+def verify_capture(
+    out_dir: Annotated[
+        str,
+        Field(
+            description=(
+                "Saved capture directory containing run.json, frame_XX.png and proof.png."
+            )
+        ),
+    ],
+) -> dict:
+    """Audit a saved capture directory offline, without opening VS Code.
+
+    Checks that run.json parses, every recorded frame exists with its recorded
+    pixel size, proof.png matches the recorded size, the layout height equals the
+    sum of region heights plus gaps, and verification reports no problems.
+
+    Returns ``{ok, directory, proof, checks, problems}`` where each entry in
+    ``checks`` has a ``name``, ``ok`` and optional ``detail``. A missing or
+    broken directory yields ``ok`` false instead of raising.
+    """
+    try:
+        return verify_capture_directory(Path(out_dir).expanduser().resolve())
     except Exception as exc:  # noqa: BLE001 - report, never crash the session
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

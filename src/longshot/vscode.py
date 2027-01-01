@@ -748,12 +748,36 @@ def _frame_content_position(frame: dict, content_h: float | None, line_h: float)
     return None
 
 
+def _frame_image_path(meta: dict, directory: Path) -> Path:
+    """Locate a frame image, falling back to its file name in ``directory``.
+
+    ``run.json`` records absolute paths from the machine that produced the
+    capture. Once a capture directory is moved or copied those paths no longer
+    exist, so look for the same file name next to ``run.json`` instead.
+    """
+    recorded_text = str(meta.get("path") or "")
+    recorded = Path(recorded_text)
+    if recorded_text and recorded.is_file():
+        return recorded
+    name = recorded.name
+    if name:
+        local = directory / name
+        if local.is_file():
+            return local
+    raise FileNotFoundError(f"frame image not found: {name or '(no path recorded)'}")
+
+
 def restitch_directory(directory: Path) -> dict:
     """Rebuild proof.png in colour from the frames recorded in run.json."""
     record_path = directory / "run.json"
     if not record_path.is_file():
         return {"ok": False, "error": f"run.json not found in {directory}"}
-    record = json.loads(record_path.read_text(encoding="utf-8"))
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": f"cannot read run.json as JSON: {exc}"}
+    if not isinstance(record, dict):
+        return {"ok": False, "error": "run.json is not a JSON object"}
     frames_meta = record.get("frames") or []
     if not frames_meta:
         return {"ok": False, "error": "run.json records no frames"}
@@ -788,7 +812,17 @@ def restitch_directory(directory: Path) -> dict:
     region_sizes: list[dict] = []
     for region in sorted(grouped):
         group = grouped[region]
-        images = [np.asarray(Image.open(meta["path"]).convert("RGB")) for meta in group]
+        images = []
+        for meta in group:
+            try:
+                frame_path = _frame_image_path(meta, directory)
+                with Image.open(frame_path) as frame_image:
+                    images.append(np.asarray(frame_image.convert("RGB")))
+            except (OSError, ValueError) as exc:
+                return {
+                    "ok": False,
+                    "error": f"region {region}: cannot load frame: {exc}",
+                }
         absolute = [_frame_content_position(meta, content_h, line_h) for meta in group]
         if absolute[0] is None:
             return {
@@ -858,6 +892,149 @@ def restitch_directory(directory: Path) -> dict:
         "geometry": proof_geometry,
         "overlaps": overlaps,
     }
+
+
+def verify_capture_directory(directory: Path) -> dict:
+    """Audit a saved capture directory without opening the editor.
+
+    Returns ``{ok, directory, proof, checks, problems}`` where ``checks`` holds
+    named ``{name, ok, detail?}`` entries: ``record`` (run.json readable),
+    ``frames`` (at least one frame recorded), ``frame_images`` (each frame
+    found and matching its recorded pixel size), ``proof`` (proof.png present
+    with the recorded size), ``layout`` (proof height equals the sum of region
+    heights plus inter-region gaps) and ``verification`` (no stored or
+    recomputed problems).
+    """
+    checks: list[dict] = []
+    problems: list[str] = []
+
+    def add(name: str, ok: bool, detail: str = "") -> bool:
+        entry: dict = {"name": name, "ok": ok}
+        if detail:
+            entry["detail"] = detail
+        checks.append(entry)
+        if not ok and detail:
+            problems.append(f"{name}: {detail}")
+        return ok
+
+    result: dict = {
+        "ok": False,
+        "directory": str(directory),
+        "proof": None,
+        "checks": checks,
+        "problems": problems,
+    }
+    record_path = directory / "run.json"
+    if not record_path.is_file():
+        add("record", False, f"run.json not found in {directory}")
+        return result
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            raise ValueError("run.json is not a JSON object")
+    except (OSError, ValueError) as exc:
+        add("record", False, f"cannot read run.json: {exc}")
+        return result
+    add("record", True)
+
+    raw_frames = record.get("frames")
+    frames = raw_frames if isinstance(raw_frames, list) else []
+    add("frames", bool(frames), "" if frames else "run.json records no frames")
+
+    frame_problems: list[str] = []
+    for meta in frames:
+        if not isinstance(meta, dict):
+            frame_problems.append("frame entry is not an object")
+            continue
+        try:
+            frame_path = _frame_image_path(meta, directory)
+            with Image.open(frame_path) as frame_image:
+                size = [int(frame_image.width), int(frame_image.height)]
+        except (OSError, ValueError) as exc:
+            frame_problems.append(str(exc))
+            continue
+        recorded = meta.get("image")
+        if isinstance(recorded, list) and len(recorded) == 2 and list(recorded) != size:
+            frame_problems.append(
+                f"{frame_path.name} is {size[0]}x{size[1]}, "
+                f"recorded {recorded[0]}x{recorded[1]}"
+            )
+    if frames:
+        add("frame_images", not frame_problems, "; ".join(frame_problems))
+
+    verification = record.get("verification")
+    verification = verification if isinstance(verification, dict) else None
+    geometry = record.get("geometry")
+    geometry = geometry if isinstance(geometry, dict) else {}
+
+    proof_path = directory / "proof.png"
+    proof_size: tuple[int, int] | None = None
+    if not proof_path.is_file():
+        add("proof", False, "proof.png not found")
+    else:
+        try:
+            with Image.open(proof_path) as proof_image:
+                proof_size = (int(proof_image.width), int(proof_image.height))
+        except (OSError, ValueError) as exc:
+            add("proof", False, f"cannot open proof.png: {exc}")
+        else:
+            result["proof"] = str(proof_path)
+            expected = verification.get("size_px") if verification else None
+            detail = ""
+            if (
+                isinstance(expected, list)
+                and len(expected) == 2
+                and all(isinstance(value, (int, float)) for value in expected)
+                and proof_size != (int(expected[0]), int(expected[1]))
+            ):
+                detail = (
+                    f"proof.png is {proof_size[0]}x{proof_size[1]}, "
+                    f"recorded {expected[0]}x{expected[1]}"
+                )
+            add("proof", not detail, detail)
+
+    stored_regions: list = []
+    if verification is not None:
+        raw_regions = verification.get("regions")
+        if isinstance(raw_regions, list):
+            stored_regions = raw_regions
+    heights: list[int] = []
+    for meta in stored_regions:
+        size = meta.get("size_px") if isinstance(meta, dict) else None
+        if isinstance(size, list) and len(size) == 2 and isinstance(size[1], (int, float)):
+            heights.append(int(size[1]))
+    if stored_regions and len(heights) == len(stored_regions):
+        scale = float(geometry.get("image_scale") or 1.0)
+        gaps = int(round(12 * scale)) * (len(heights) - 1)
+        expected_h = sum(heights) + gaps
+        mismatches: list[str] = []
+        recorded_h = geometry.get("proof_height_px")
+        if isinstance(recorded_h, (int, float)) and int(recorded_h) != expected_h:
+            mismatches.append(f"recorded proof height {int(recorded_h)}")
+        if proof_size is not None and proof_size[1] != expected_h:
+            mismatches.append(f"proof.png height {proof_size[1]}")
+        detail = ""
+        if mismatches:
+            detail = f"regions and gaps expect {expected_h}px but " + ", ".join(mismatches)
+        add("layout", not mismatches, detail)
+
+    if verification is None:
+        add("verification", False, "run.json has no verification section")
+    else:
+        content = verification.get("content")
+        content = content if isinstance(content, dict) else {}
+        failing: list[str] = []
+        stored_problems = verification.get("problems")
+        if isinstance(stored_problems, list):
+            failing.extend(str(item) for item in stored_problems)
+        recomputed = collect_problems(verification, content, stored_regions)
+        for item in recomputed:
+            if item not in failing:
+                failing.append(item)
+        add("verification", not failing, "; ".join(failing))
+
+    result["ok"] = all(entry["ok"] for entry in checks) and not problems
+    return result
 
 
 class VSCodeCapture:

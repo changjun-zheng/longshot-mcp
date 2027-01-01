@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from conftest import make_capture
+
 from longshot import server
 
 
@@ -113,3 +115,38 @@ def test_capture_schema_documents_every_parameter_and_hides_ctx() -> None:
     assert "include_details" in props
     for name, spec in props.items():
         assert spec.get("description"), f"{name} has no description"
+
+
+def test_verify_capture_reports_missing_directory_instead_of_raising(
+    tmp_path: Path,
+) -> None:
+    result = server.verify_capture(str(tmp_path / "nope"))
+    assert result["ok"] is False
+    assert result["problems"]
+    assert result["checks"][0]["name"] == "record"
+    assert result["checks"][0]["ok"] is False
+
+
+def test_verify_capture_passes_a_healthy_capture(tmp_path: Path) -> None:
+    capture = make_capture(tmp_path / "capture")
+    result = server.verify_capture(str(capture))
+    assert result["ok"] is True
+    assert result["problems"] == []
+    assert [entry["name"] for entry in result["checks"]] == [
+        "record",
+        "frames",
+        "frame_images",
+        "proof",
+        "layout",
+        "verification",
+    ]
+
+
+def test_verify_capture_schema_documents_out_dir() -> None:
+    tools = asyncio.run(server.mcp.list_tools())
+    verify = next(t for t in tools if t.name == "verify_capture")
+    schema = (
+        verify.inputSchema if hasattr(verify, "inputSchema") else verify.input_schema
+    )
+    assert schema["properties"]["out_dir"].get("description")
+    assert "verify_capture" in (server.mcp.instructions or "")
