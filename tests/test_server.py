@@ -94,6 +94,14 @@ def test_capture_rejects_bad_input_without_launching(tmp_path: Path) -> None:
     assert bad_range["ok"] is False and "before" in bad_range["error"]
 
 
+def test_server_publishes_instructions_for_deferred_tool_namespaces() -> None:
+    # Codex lists local MCP servers as deferred namespaces described by the
+    # server instructions; without them the namespace has no description.
+    assert server.mcp.title == "Longshot"
+    assert server.mcp.description
+    assert "capture_code_image" in (server.mcp.instructions or "")
+
+
 def test_capture_schema_documents_every_parameter_and_hides_ctx() -> None:
     tools = asyncio.run(server.mcp.list_tools())
     capture = next(t for t in tools if t.name == "capture_code_image")

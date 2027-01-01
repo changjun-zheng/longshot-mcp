@@ -28,7 +28,20 @@ from .vscode import (
     restitch_directory,
 )
 
-mcp = MCPServer("longshot", version=__version__)
+mcp = MCPServer(
+    "longshot",
+    version=__version__,
+    title="Longshot",
+    description="Real-pixel long screenshots of code files from a local VS Code window.",
+    instructions=(
+        "longshot captures real-pixel long screenshots of source files with a local "
+        "VS Code window. Use capture_code_image to make a screenshot (strict=true "
+        "fails the run when coverage or seams do not verify); it returns the proof "
+        "PNG path, covered lines, geometry and a problems list. Use restitch_capture "
+        "to rebuild proof.png from an existing capture directory without reopening "
+        "the editor. Use capture_environment to check where VS Code was found."
+    ),
+)
 
 # MCP clients start the server from an arbitrary working directory, so captures
 # must not default to a relative path. The CLI keeps its project-local default.
