@@ -23,6 +23,35 @@ def test_version_flag_prints_the_package_version(
     assert capsys.readouterr().out.strip() == f"longshot {__version__}"
 
 
+def test_search_command_prints_matches_and_exit_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "OrderService.java").write_text(
+        "class OrderService {\n  void createOrder() {}\n}\n", encoding="utf-8"
+    )
+
+    code, payload = _run_json(
+        capsys, ["search", str(project), "createOrder", "--file-pattern", "*.java"]
+    )
+
+    assert code == 0
+    assert payload["ok"] is True
+    assert payload["match_count"] == 1
+    assert payload["files"][0]["path"] == "OrderService.java"
+    assert payload["files"][0]["matches"][0]["line"] == 2
+
+
+def test_search_command_reports_missing_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, payload = _run_json(capsys, ["search", str(tmp_path / "nope"), "x"])
+    assert code == 1
+    assert payload["ok"] is False
+    assert "project directory not found" in payload["error"]
+
+
 def test_capture_parser_reads_project_option(tmp_path: Path) -> None:
     project = tmp_path / "project"
     args = cli.build_parser().parse_args(["capture", "A.java", "--project", str(project)])

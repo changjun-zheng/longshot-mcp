@@ -35,9 +35,12 @@ uv run longshot restitch artifacts/demo
 
 # 查看版本
 uv run longshot --version
+
+# 在项目里查找类/方法所在文件与行号（只读检索，供截图前定位）
+uv run longshot search . "createOrder" --file-pattern "*.java"
 ```
 
-命令一览：`capture`、`verify`、`restitch`、`serve`、`--version`。
+命令一览：`capture`、`search`、`verify`、`restitch`、`serve`、`--version`。
 
 ## 作为 MCP 使用
 
@@ -56,8 +59,8 @@ uv run longshot serve
 }
 ```
 
-工具：`capture_code_image`（支持 `lines="10-40,80-120"`）、`verify_capture`、
-`restitch_capture`、`capture_environment`。
+工具：`capture_code_image`（支持 `lines="10-40,80-120"`、`project_dir`）、
+`search_project_code`、`verify_capture`、`restitch_capture`、`capture_environment`。
 
 - `capture_code_image` 默认返回精简摘要：`ok`、`proof`、`size_px`、覆盖到的行号、
   每段覆盖情况（`coverage_complete` / `covered_to_line` / `stop_reason`）、
@@ -75,6 +78,9 @@ uv run longshot serve
   `frame_images`、`proof`、`layout`、`verification` 六项。
 - 每个工具参数都在 schema 里带说明，服务器还发布了标题、简介与 instructions，
   便于 Codex 等把 MCP 服务器显示为延迟工具命名空间的客户端描述它。
+- `search_project_code` 在本地项目里做只读文本检索（忽略 `.git`、`node_modules`、
+  `target`、`build` 等目录），按文件分组返回相对/绝对路径、1 起始行号与上下文，
+  Agent 可据此选择行段再调用 `capture_code_image`。
 
 ## 输出
 
@@ -92,6 +98,8 @@ DPI 换算）调整窗口本身，而不是依赖 VS Code 已移除的 `window.n
 
 ## 已知限制
 
+- 项目搜索是字面文本匹配（不是正则或语法树索引），并会跳过超过 2MB 的文件，定位代码后交给
+  `capture` 截图用。
 - 依赖编辑器内部 DOM 选择器，VS Code 升级可能失效（已在 VS Code 1.148 与 1.151 验证）。
 - 只能向下滚动：采集从起始行开始，已经滚过头的窗口无法回退。
 - 使用独立临时 profile：默认无账户、无插件；需要日常外观可加

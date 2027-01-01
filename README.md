@@ -53,6 +53,11 @@ duplicated or missing lines.
   open the file inside its project workspace. The Chat/Agents auxiliary bar stays
   hidden and the Explorer sidebar is collapsed automatically, so project windows
   keep the same full-width editor as single-file captures.
+- **Project search for agents**: `longshot search <project> <query>` (and the
+  `search_project_code` MCP tool) finds literal text across source files while
+  skipping hidden, VCS and build folders, and returns grouped matches with
+  1-based line numbers and context so an agent can choose the right file and
+  `lines` range before capturing.
 - **Non-intrusive**: a throwaway profile and a separate window are used; the
   window is closed when the capture ends. Your running editor is never touched,
   and no OS-level synthetic mouse or keyboard input is sent (project mode
@@ -141,11 +146,15 @@ uv run longshot restitch artifacts/demo
 
 # print the installed version
 uv run longshot --version
+
+# find where a class or method lives before capturing (read-only)
+uv run longshot search . "createOrder" --file-pattern "*.java"
 ```
 
 | Command | Meaning |
 |---|---|
 | `longshot capture <file> [options]` | capture a file in an isolated VS Code window |
+| `longshot search <project> <query>` | find literal text in a project's source files; JSON with grouped matches and 1-based line numbers |
 | `longshot verify <out_dir>` | audit a saved capture directory; JSON on stdout, exit 0 when ok |
 | `longshot restitch <out_dir>` | rebuild `proof.png` from the frames in `<out_dir>`; JSON on stdout, exit 0 when ok |
 | `longshot serve` | run the MCP server on stdio |
@@ -198,7 +207,9 @@ default — `ok`, `proof`, `size_px`, covered lines, per-region coverage,
 agent. Pass `include_details=true` to get the per-frame and per-seam records
 inline; the full record is always written to `run.json`. Pass `project_dir` to
 open the file inside a local project workspace; the sidebar is collapsed so the
-editor keeps full width. Every parameter carries a schema description, and the
+editor keeps full width. Agents can call `search_project_code` first to find a
+class or method and its line numbers, then pass those lines to
+`capture_code_image`. Every parameter carries a schema description, and the
 server publishes a title, description and instructions so clients that show MCP
 servers as deferred tool namespaces (e.g. Codex) can describe them.
 
@@ -228,6 +239,7 @@ Without a tool install, run it from the checkout instead:
 | Tool | Purpose |
 |---|---|
 | `capture_code_image` | capture a file (or `lines="10-40,80-120"` for selected parts) and return the proof path plus verification; `project_dir` opens it inside its project workspace; `include_details=true` adds per-frame and per-seam records |
+| `search_project_code` | read-only literal search in a project (`query`, optional `file_pattern`, `max_results`, `context_lines`, `case_sensitive`), returning matches grouped by file with 1-based line numbers and context |
 | `verify_capture` | audit a saved capture directory (`out_dir`) offline and return `{ok, directory, proof, checks, problems}` |
 | `restitch_capture` | rebuild `proof.png` from the frames of an earlier run (`{"ok": false, "error": ...}` if the directory is not a readable capture) |
 | `capture_environment` | report the detected editor executable and profile location |
@@ -321,6 +333,9 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
 
 - **Downward scrolling only.** A capture starts at its first requested line;
   an editor that is already scrolled further cannot be rewound.
+- **Project search is literal.** `search` / `search_project_code` matches literal
+  text (not regex or AST) and skips files above 2 MB; it is meant to locate code
+  for capture, not to replace an IDE index.
 - **The window uses a throwaway profile.** It has no signed-in account and, by
   default, no extensions. `--extensions-dir` reuses the extensions while keeping
   the profile isolated; account state is not shared.

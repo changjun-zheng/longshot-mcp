@@ -1,4 +1,4 @@
-"""Command line entry point: ``longshot capture`` / ``serve`` / ``restitch`` / ``verify``."""
+"""Command line entry point: ``capture`` / ``search`` / ``serve`` / ``restitch`` / ``verify``."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__
+from .project import search_project
 from .vscode import (
     DEFAULT_PROFILE,
     CaptureOptions,
@@ -109,6 +110,22 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return _run_directory_command(args, verify_capture_directory)
 
 
+def cmd_search(args: argparse.Namespace) -> int:
+    try:
+        result = search_project(
+            args.project_dir,
+            args.query,
+            file_pattern=args.file_pattern,
+            max_results=args.max_results,
+            context_lines=args.context,
+            case_sensitive=args.case_sensitive,
+        )
+    except Exception as exc:  # offline helpers report failures, never tracebacks
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
 def cmd_serve(_: argparse.Namespace) -> int:
     from .server import main as serve
 
@@ -183,6 +200,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail the run when coverage, seams or heights do not verify",
     )
     capture.set_defaults(func=cmd_capture)
+
+    search = sub.add_parser(
+        "search",
+        help="search a project's source files for text and report line numbers",
+    )
+    search.add_argument("project_dir", help="project root directory to search (read-only)")
+    search.add_argument("query", help="literal text to find, e.g. a class or method name")
+    search.add_argument(
+        "--file-pattern",
+        default=None,
+        help='comma-separated glob filter, e.g. "*.java,*.kt"',
+    )
+    search.add_argument("--max-results", type=int, default=50)
+    search.add_argument(
+        "--context", type=int, default=2, help="context lines before/after each match"
+    )
+    search.add_argument("--case-sensitive", action="store_true")
+    search.set_defaults(func=cmd_search)
 
     restitch = sub.add_parser(
         "restitch",

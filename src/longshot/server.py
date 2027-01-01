@@ -1,8 +1,8 @@
 """MCP server exposing the long-screenshot pipeline as tools.
 
-Run with ``longshot serve`` (stdio transport). Every capture is local: the
-image never leaves the machine, and the tool only reads the file it is asked
-to open.
+Run with ``longshot serve`` (stdio transport). Every operation is local: the
+image never leaves the machine, and tools only read the files or project
+folders they are asked to inspect.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
 from . import __version__
+from .project import search_project
 from .vscode import (
     DEFAULT_PROFILE,
     AbortToken,
@@ -36,7 +37,10 @@ mcp = MCPServer(
     description="Real-pixel long screenshots of code files from a local VS Code window.",
     instructions=(
         "longshot captures real-pixel long screenshots of source files with a local "
-        "VS Code window. Use capture_code_image to make a screenshot (strict=true "
+        "VS Code window. For an existing project, use search_project_code first to "
+        "locate classes or methods and their 1-based line numbers, then call "
+        "capture_code_image with project_dir and lines to capture only the key code. "
+        "Use capture_code_image to make a screenshot (strict=true "
         "fails the run when coverage or seams do not verify); pass project_dir to open "
         "a local project folder as the workspace around the file. It returns the proof "
         "PNG path, covered lines, geometry and a problems list. Use restitch_capture "
@@ -252,7 +256,9 @@ async def capture_code_image(
     ``size_px``, covered lines, per-region coverage, ``problems`` (empty when
     everything verified), ``seams_verified`` and ``notes``. Pass
     ``include_details=true`` to also get the per-frame and per-seam records; the
-    full record is always written to ``run.json`` in ``out_dir``.
+    full record is always written to ``run.json`` in ``out_dir``. Pass
+    ``project_dir`` to open the file inside its project workspace with the
+    sidebar collapsed so the editor keeps full width.
     """
     target = Path(file).expanduser().resolve()
     if not target.is_file():
@@ -305,6 +311,65 @@ async def capture_code_image(
         async with _CAPTURE_LOCK:
             full = await _run_capture(options, token, events, ctx)
     return full if include_details else _compact(full)
+
+
+@mcp.tool()
+def search_project_code(
+    project_dir: Annotated[
+        str,
+        Field(description="Local project root folder to search (read-only)."),
+    ],
+    query: Annotated[
+        str,
+        Field(
+            description=(
+                "Literal text to find, e.g. a class or method name like 'createOrder' "
+                "or 'class OrderService'. Case-insensitive by default."
+            )
+        ),
+    ],
+    file_pattern: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional comma-separated glob filter such as '*.java' or "
+                "'**/*Service.java' to narrow the search."
+            )
+        ),
+    ] = None,
+    max_results: Annotated[
+        int,
+        Field(description="Maximum matches to return (clamped to 1..200)."),
+    ] = 50,
+    context_lines: Annotated[
+        int,
+        Field(description="Lines of context before and after each match (clamped to 0..5)."),
+    ] = 2,
+    case_sensitive: Annotated[
+        bool,
+        Field(description="Match case-sensitively when true."),
+    ] = False,
+) -> dict:
+    """Find where relevant code lives in a local project before capturing it.
+
+    Read-only literal search over source files (ignores .git, node_modules,
+    target, build and other generated folders). Returns matches grouped by
+    file with 1-based line numbers, surrounding context and absolute paths, so
+    an agent can choose exact ranges and call ``capture_code_image`` with
+    ``project_dir`` and ``lines``. Missing directories, empty queries and
+    unreadable files yield a structured result instead of raising.
+    """
+    try:
+        return search_project(
+            project_dir,
+            query,
+            file_pattern=file_pattern,
+            max_results=max_results,
+            context_lines=context_lines,
+            case_sensitive=case_sensitive,
+        )
+    except Exception as exc:  # noqa: BLE001 - report, never crash the session
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 @mcp.tool()

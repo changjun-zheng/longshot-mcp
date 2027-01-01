@@ -156,6 +156,44 @@ def test_capture_passes_project_directory_to_options(
     assert seen["options"].project_dir == project.resolve()
 
 
+def test_search_project_code_returns_grouped_matches(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "OrderService.java").write_text(
+        "class OrderService {\n  void createOrder() {}\n}\n", encoding="utf-8"
+    )
+
+    result = server.search_project_code(str(project), "createOrder", file_pattern="*.java")
+
+    assert result["ok"] is True
+    assert result["match_count"] == 1
+    assert result["files"][0]["absolute_path"] == str(
+        (project / "OrderService.java").resolve()
+    )
+    assert result["files"][0]["matches"][0]["line"] == 2
+
+
+def test_search_project_code_reports_missing_directory_and_documents_schema(
+    tmp_path: Path,
+) -> None:
+    missing = server.search_project_code(str(tmp_path / "nope"), "x")
+    assert missing["ok"] is False and "project directory not found" in missing["error"]
+    empty = server.search_project_code(str(tmp_path), " ")
+    assert empty["ok"] is False and "query" in empty["error"]
+
+    tools = asyncio.run(server.mcp.list_tools())
+    search = next(t for t in tools if t.name == "search_project_code")
+    schema = (
+        search.inputSchema if hasattr(search, "inputSchema") else search.input_schema
+    )
+    props = schema["properties"]
+    assert {"project_dir", "query", "file_pattern", "max_results", "context_lines",
+            "case_sensitive"} <= set(props)
+    for name, spec in props.items():
+        assert spec.get("description"), f"{name} has no description"
+    assert "search_project_code" in (server.mcp.instructions or "")
+
+
 def test_verify_capture_reports_missing_directory_instead_of_raising(
     tmp_path: Path,
 ) -> None:

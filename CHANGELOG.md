@@ -15,6 +15,13 @@ All notable changes to this project are documented here. The format follows
   so project windows keep the same editor width as single-file captures;
   `run.json` records `options.project_dir` (`tests/test_cli.py`,
   `tests/test_server.py`).
+- Project source search: `search_project()` in `src/longshot/project.py`, the
+  CLI subcommand `longshot search <project> <query>` and MCP tool
+  `search_project_code`. Literal, read-only search skips hidden, VCS, build and
+  binary files, groups matches per file with 1-based line numbers and context,
+  supports glob filters, case sensitivity and bounded results, and returns
+  structured errors for missing directories or empty queries
+  (`tests/test_project.py`, `tests/test_cli.py`, `tests/test_server.py`).
 
 ## [0.3.0] - 2027-01-01
 
