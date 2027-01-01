@@ -79,8 +79,8 @@ All notable changes to this project are documented here. The format follows
 - `restitch_directory()` reports an unreadable `run.json` and missing/unreadable
   frame images as `{"ok": false, "error": ...}` instead of raising; the error
   names the affected frame.
-- README (English and Chinese), CHANGELOG and AGENTS.md document the offline
-  commands, the `verify_capture` tool and the audit invariants.
+- README (English and Chinese) and CHANGELOG document the offline commands,
+  the `verify_capture` tool and the audit invariants.
 
 ### Fixed
 
@@ -117,9 +117,6 @@ All notable changes to this project are documented here. The format follows
 - CLI argument checks: invalid `--lines` specifications, `--from-line` below 1,
   `--to-line` before `--from-line` and bad `--window-size` values exit with
   code 2 before a window is opened.
-- `scripts/pii_scan.py`: scans tracked files for phone numbers, ID numbers,
-  private IPv4 addresses and local user paths, ignoring hash-like digit runs in
-  lockfiles. A line can opt out with `privacy:allow`.
 - Progress notifications (one per captured frame, plus launch/ready/region/
   writing stages) and cooperative cancellation: cancelling a request stops the
   capture between frames and closes the window.

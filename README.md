@@ -397,8 +397,8 @@ instead of raising.
    `run.json` and the saved frames alone.
 6. Close only the window created for this run, matched by its `--user-data-dir`.
 
-The reasoning behind these choices, including the editor bugs that made them
-necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md).
+The `run.json` record and its `verification` section document what was checked
+for every capture.
 
 ## Limitations
 
@@ -431,12 +431,9 @@ necessary, is documented in [docs/gate0-validation.md](docs/gate0-validation.md)
 
 ## Roadmap
 
-- **JetBrains IDEs** (IDEA, PyCharm): not planned for the near term. The
-  outside-in routes were measured and do not work — the details are in
-  [docs/native-platform-notes.md](docs/native-platform-notes.md). The plugin
-  design that would work is written down in
-  [docs/jetbrains-plugin-plan.md](docs/jetbrains-plugin-plan.md) but is not
-  implemented.
+- **JetBrains IDEs** (IDEA, PyCharm): not planned for the near term; the
+  outside-in routes tested so far do not work, and a plugin-based approach
+  would be needed but is not implemented.
 - **Generic Win32**: reuse the `PrintWindow` capture with an accessibility-driven
   scroll position.
 - **Fallback for unsupported windows**: a manual scrolling capture (ShareX is one
@@ -449,7 +446,7 @@ pipeline before sending a patch:
 
 ```bash
 uv sync --group dev
-uv run ruff check src tests scripts
+uv run ruff check src tests
 uv run pytest -q
 uv run longshot capture samples/Sample.java --out artifacts/check --strict
 ```

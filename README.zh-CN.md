@@ -282,7 +282,7 @@ artifacts/longshot/<timestamp>/
 5. 根据编辑器自身几何（`.lines-content` 偏移，并用行号栏交叉校验）推算重叠，与像素比对验证后拼接 RGB 帧。`restitch_capture` 只依赖 `run.json` 和已保存的帧文件重复这一步。
 6. 根据 `--user-data-dir` 只关闭本次运行创建的窗口。
 
-这些选择背后的原因（包括促使我们这样做的编辑器问题）记录在 [docs/gate0-validation.md](docs/gate0-validation.md) 中。
+`run.json` 记录及其 `verification` 字段会说明每次采集实际校验了哪些内容。
 
 ## 已知限制
 
@@ -298,7 +298,7 @@ artifacts/longshot/<timestamp>/
 
 ## 路线图
 
-- **JetBrains IDE**（IDEA、PyCharm）：短期内不计划支持。从外部绕过的路线已经实测不可行——详情见 [docs/native-platform-notes.md](docs/native-platform-notes.md)。可行的插件设计方案记录在 [docs/jetbrains-plugin-plan.md](docs/jetbrains-plugin-plan.md)，但尚未实现。
+- **JetBrains IDE**（IDEA、PyCharm）：短期内不计划支持；已尝试的外部方案不可行，需要基于插件实现，目前尚未实现。
 - **通用 Win32**：复用 `PrintWindow` 捕获，并结合基于无障碍接口的滚动位置。
 - **不支持窗口的兜底方案**：手动滚动截图（ShareX 是一种选择），由本工具负责校验与归档。
 
@@ -308,7 +308,7 @@ artifacts/longshot/<timestamp>/
 
 ```bash
 uv sync --group dev
-uv run ruff check src tests scripts
+uv run ruff check src tests
 uv run pytest -q
 uv run longshot capture samples/Sample.java --out artifacts/check --strict
 ```
